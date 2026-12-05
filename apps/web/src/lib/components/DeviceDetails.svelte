@@ -51,6 +51,7 @@
 
   let candidate = $derived(locations.find((location) => location.id === selected));
   let revision = $derived(details?.assignment?.revision ?? 0);
+  let lastServedRevision = $derived(details?.assignment?.lastServedRevision ?? null);
 
   onMount(() => { void refresh(); });
 
@@ -190,6 +191,18 @@
           <div><dt>{t('Current location', '割り当て地点')}</dt><dd>{details.assignment?.location.label ?? t('Unassigned', '未割り当て')}</dd></div>
           <div><dt>{t('Location revision', '地点リビジョン')}</dt><dd class="numeric">{revision}</dd></div>
           {#if details.assignment}
+            <div>
+              <dt>{t('Location API response', '地点APIの応答')}</dt>
+              <dd>
+                {#if lastServedRevision === null}
+                  {t('No location response recorded', '地点の応答記録なし')}
+                {:else if lastServedRevision === revision}
+                  {t('Current revision served', '現在のリビジョンを応答済み')}
+                {:else}
+                  {t(`Revision ${lastServedRevision} served`, `リビジョン ${lastServedRevision} を応答済み`)}
+                {/if}
+              </dd>
+            </div>
             <div><dt>{t('Source', '設定元')}</dt><dd>{details.assignment.source === 'sync' ? t('Location sync', '地点同期') : t('Saved location', '保存地点')}</dd></div>
             <div><dt>{t('Location updated', '地点の更新時刻')}</dt><dd>{formatTime(details.assignment.updatedAt, language()) ?? '—'}</dd></div>
             {#if details.assignment.observedAt}

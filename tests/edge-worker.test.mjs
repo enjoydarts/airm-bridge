@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
 import { after, before, test } from 'node:test';
 import { Miniflare } from 'miniflare';
 import { createEdgeHandler } from '../apps/api/edge-worker.ts';
+import { applyD1Migrations } from './helpers/d1.mjs';
 
 const webOrigin = 'https://airm-bridge.com';
 const deviceOrigin = 'https://api.airm-bridge.com';
@@ -39,9 +39,7 @@ before(async () => {
     d1Databases: ['DB'],
   });
   const DB = await miniflare.getD1Database('DB');
-  const sql = await readFile(new URL('../apps/api/storage/migrations/0001_management.sql', import.meta.url), 'utf8');
-  await DB.batch(sql.split(';').map((statement) => statement.trim()).filter(Boolean)
-    .map((statement) => DB.prepare(statement)));
+  await applyD1Migrations(DB);
   const base = { DB, ACCESS_RATE_LIMIT: limiter, OPEN_METEO_ENABLED: 'true' };
   web = {
     ...base,
@@ -106,4 +104,58 @@ test('browser login and management bind one owner to independent device credenti
     ...device, ACCESS_RATE_LIMIT: { limit: async () => ({ success: false }) },
   });
   assert.equal(denied.status, 429);
+});
+
+test('marks a synced revision only after its authenticated location response', async () => {
+  const form = { origin: webOrigin, 'content-type': 'application/json' };
+  const login = await handler(request(webOrigin, '/api/v1/session', 'POST', { token }, form), web);
+  assert.equal(login.status, 204);
+  const adminHeaders = { ...form, cookie: login.headers.get('set-cookie').split(';', 1)[0] };
+  const registration = await handler(request(webOrigin, '/api/v1/devices', 'POST',
+    { label: 'Sync response fixture' }, adminHeaders), web);
+  assert.equal(registration.status, 201);
+  const { device: record, token: deviceToken } = await registration.json();
+  const path = '/api/v1/devices/' + record.id;
+  const issued = await handler(request(webOrigin, path + '/sync-token', 'POST', undefined, adminHeaders), web);
+  assert.equal(issued.status, 200);
+  const { token: syncToken } = await issued.json();
+  const observedAt = new Date(Date.now() - 1000).toISOString();
+  const observation = { label: 'Synced place', latitude: 35, longitude: 139, timezone: 'Asia/Tokyo', observedAt };
+  const sync = (input) => handler(request(webOrigin, path + '/location-sync', 'PUT', input, {
+    Authorization: 'Bearer ' + syncToken, 'content-type': 'application/json',
+  }), web);
+  const preview = async () => {
+    const response = await handler(request(webOrigin, path + '/preview', 'GET', undefined, adminHeaders), web);
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const get = (path, bearer = deviceToken) => handler(request(deviceOrigin, path, 'GET', undefined, {
+    Authorization: 'Bearer ' + bearer,
+  }), device);
+
+  assert.deepEqual(await (await sync({ ...observation, expectedRevision: 0 })).json(), {
+    status: 'applied', revision: 1,
+  });
+  assert.equal((await get('/daily/locate?unexpected=1')).status, 400);
+  assert.equal((await get('/daily/locate', syncToken)).status, 401);
+  const before = await preview();
+  assert.ok(before.device.lastSeenAt);
+  assert.equal(before.assignment.lastServedRevision, null);
+
+  const located = await get('/daily/locate');
+  assert.equal(located.status, 200);
+  const { data } = await located.json();
+  assert.equal(data.name, observation.label);
+  assert.equal(Object.hasOwn(data, 'lastServedRevision'), false);
+  assert.equal((await preview()).assignment.lastServedRevision, 1);
+
+  assert.deepEqual(await (await sync({
+    ...observation, label: 'Next place', observedAt: new Date().toISOString(), expectedRevision: 1,
+  })).json(), { status: 'applied', revision: 2 });
+  assert.equal((await get('/daily/weatherNow?city_id=' + data.city_id)).status, 200);
+  const next = (await preview()).assignment;
+  assert.equal(next.revision, 2);
+  assert.equal(next.lastServedRevision, 1);
+  assert.equal((await get('/daily/locate')).status, 200);
+  assert.equal((await preview()).assignment.lastServedRevision, 2);
 });

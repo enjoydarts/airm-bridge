@@ -54,6 +54,27 @@ test('a device token is visible once and stays out of browser storage', async ({
   await expect(page.getByText(token, { exact: true })).toHaveCount(0);
 });
 
+test('shows the location response revision alongside the stock display check', async ({ page }) => {
+  let lastServedRevision: number | null = null;
+  await page.route('**/api/v1/locations', (route) => route.fulfill({ json: { locations: [home] } }));
+  await page.route('**/api/v1/devices/test-device/preview', (route) => route.fulfill({
+    json: { device, assignment: {
+      source: 'manual', locationId: home.id, location: home, revision: 3, lastServedRevision,
+      updatedAt: '2026-01-01T00:00:00Z', observedAt: null,
+    }, preview: null },
+  }));
+
+  await page.goto('/devices/test-device');
+  await expect(page.getByText('No location response recorded')).toBeVisible();
+  lastServedRevision = 2;
+  await page.getByRole('button', { name: 'Refresh' }).click();
+  await expect(page.getByText('Revision 2 served')).toBeVisible();
+  lastServedRevision = 3;
+  await page.getByRole('button', { name: 'Refresh' }).click();
+  await expect(page.getByText('Current revision served')).toBeVisible();
+  await expect(page.getByText('Check on the CGS2 directly')).toBeVisible();
+});
+
 test('assignment conflicts refresh the revision and wait for a second confirmation', async ({ page }) => {
   let revision = 3;
   let assigned = home;

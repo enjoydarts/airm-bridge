@@ -6,7 +6,8 @@ import type {
 import type { Assignment, Device, ManagementStore } from './storage/index.js';
 
 export type DeviceHandlerOptions = {
-  store: Pick<ManagementStore, 'authenticateDevice' | 'getAssignment' | 'getLocation' | 'listLocations'>;
+  store: Pick<ManagementStore,
+    'authenticateDevice' | 'getAssignment' | 'getLocation' | 'listLocations' | 'recordLocationResponse'>;
   provider: Pick<ReturnType<typeof createOpenMeteoProvider>, 'getWeather' | 'getAirQuality'>;
   allowRequest?: (request: Request, token: string) => boolean | Promise<boolean>;
 };
@@ -215,7 +216,12 @@ export function createDeviceHandler({ store, provider, allowRequest }: DeviceHan
         const assignment = await activeAssignment(device);
         if (!assignment) return fail('city');
         const id = assignment.locationId ?? `ab_${device.id}`;
-        return success(cityData(id, assignment.location, now));
+        const response = success(cityData(id, assignment.location, now));
+        if (assignment.lastServedRevision !== assignment.revision) {
+          // Keep the location response available if recording its revision fails.
+          await store.recordLocationResponse(device, assignment.revision).catch(() => {});
+        }
+        return response;
       }
 
       if (path === '/daily/searchCity') {

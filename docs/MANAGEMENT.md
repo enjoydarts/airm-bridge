@@ -19,6 +19,8 @@ The management handler runs on the web origin. It uses a server-side session ver
 
 Device and sync credentials are issued in the corresponding create or rotate response. D1 stores credential hashes. An unassigned device has revision zero. Writes against an outdated revision return HTTP 409 with the current revision. A failed provider lookup leaves the owned assignment readable with an unavailable preview status.
 
+The management preview includes `assignment.lastServedRevision`. The field is `null` until the device API records a location response from `GET /daily/locate` with the current assignment and credential. The console shows that revision alongside the saved revision. Confirm receipt and rendering on the device display.
+
 The sync endpoint accepts a label, latitude, longitude, IANA timezone, observed UTC time, and expected revision. A successful response contains the outcome and revision. The store accepts observations from the preceding 24 hours through five minutes in the future. Repeated identical observations are idempotent.
 
 The Edge Worker serves one configured HTTPS origin. Mode `web` accepts the management API and sets a host-only Secure, HttpOnly, SameSite cookie for the configured owner after login. Mode `device` serves the device compatibility API with its separate bearer credentials. Both modes use D1 and a rate-limit binding. Optional KV stores provider forecast data under hashed cache keys.

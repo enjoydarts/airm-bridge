@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
 import { after, before, test } from 'node:test';
 import { Miniflare } from 'miniflare';
 import { createD1Store } from '../apps/api/storage/index.ts';
+import { applyD1Migrations } from './helpers/d1.mjs';
 
 const locationInput = {
   label: 'Test location',
@@ -26,11 +26,7 @@ before(async () => {
     d1Databases: ['DB'],
   });
   db = await runtime.getD1Database('DB');
-  const migration = await readFile(new URL(
-    '../apps/api/storage/migrations/0001_management.sql', import.meta.url,
-  ), 'utf8');
-  await db.batch(migration.split(';').map((statement) => statement.trim()).filter(Boolean)
-    .map((statement) => db.prepare(statement)));
+  await applyD1Migrations(db);
   store = createD1Store(db, { now: () => now });
 });
 
@@ -63,6 +59,29 @@ test('owner checks protect reads, writes and relational links', async () => {
   await assert.rejects(store.createLocation(a, { ...locationInput, latitude: 90.1 }), /CHECK/u);
   assert.deepEqual((await store.listAuditEvents(a)).map((event) => event.action), ['device_created']);
   assert.deepEqual((await store.listAuditEvents(b)).map((event) => event.action), ['location_created']);
+});
+
+test('location response records require the current owner, device token version and revision', async () => {
+  const owner = 'response-owner';
+  await store.ensureUser(owner);
+  const { device } = await store.createDevice(owner, 'Device');
+  const saved = await store.createLocation(owner, locationInput);
+  await store.assignLocation(owner, device.id, saved.id, 0);
+  const servedRevision = async () => (await store.getAssignment(owner, device.id)).lastServedRevision;
+
+  await store.recordLocationResponse({ ...device, ownerId: 'another-owner' }, 1);
+  await store.recordLocationResponse(device, 2);
+  assert.equal(await servedRevision(), null);
+  await store.recordLocationResponse(device, 1);
+  assert.equal(await servedRevision(), 1);
+
+  const rotated = await store.rotateDeviceToken(owner, device.id);
+  await store.updateLocation(owner, saved.id, { label: 'Changed' });
+  await store.recordLocationResponse(device, 2);
+  await store.recordLocationResponse(rotated.device, 1);
+  assert.equal(await servedRevision(), 1);
+  await store.recordLocationResponse(rotated.device, 2);
+  assert.equal(await servedRevision(), 2);
 });
 
 test('only a fresh credential for its device and scope can authenticate', async () => {

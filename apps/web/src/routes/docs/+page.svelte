@@ -30,7 +30,7 @@
 
   <section class="panel stack">
     <h2>{t('Verify the device', '端末での確認')}</h2>
-    <p>{t('Last seen marks the most recent recorded access to the independent API. The revision tracks the latest saved assignment. Check the CGS2 display directly to confirm the physical device shows the expected data.', '最終アクセスは独立 API への最後の記録です。リビジョンは最新の地点設定を示します。反映の確認は、CGS2 の画面で実際の表示を確認してください。')}</p>
+    <p>{t('Last seen marks the most recent recorded access to the independent API. The location response shows the revision served by the device API. Check the CGS2 display directly to confirm the physical device shows the expected data.', '最終アクセスは独立 API への最後の記録です。地点の応答は、デバイス API が返したリビジョンを示します。実際の表示は CGS2 の画面で確認してください。')}</p>
     <p>{t('Vistink location updates use a separate write-only sync token. The browser requests a single location when you choose the GPS action.', 'Vistink による地点更新には書き込み専用の同期トークンを使用します。ブラウザーでは、GPS 操作を選んだときに 1 回だけ位置情報を取得します。')}</p>
   </section>
 

@@ -38,6 +38,7 @@ export type Assignment = {
   source: 'manual' | 'sync';
   observedAt: string | null;
   revision: number;
+  lastServedRevision: number | null;
   updatedAt: string;
 };
 

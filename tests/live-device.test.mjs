@@ -26,12 +26,13 @@ const localLocation = {
 const savedLocation = { ...localLocation, id: 'location_b', label: 'Riverton', nameEn: null, nameJa: null };
 const privateLocation = { ...savedLocation, id: 'location_c', ownerId: 'owner_b', label: 'Riverton private' };
 const assignment = {
-  deviceId: device.id, revision: 1, updatedAt: device.updatedAt,
+  deviceId: device.id, revision: 1, lastServedRevision: null, updatedAt: device.updatedAt,
   source: 'manual', locationId: localLocation.id, location: localLocation, observedAt: null,
 };
 const store = {
   authenticateDevice: async (input) => input === token ? device : null,
   getAssignment: async (ownerId, deviceId) => ownerId === device.ownerId && deviceId === device.id ? assignment : null,
+  recordLocationResponse: async () => {},
   getLocation: async (ownerId, id) => [localLocation, savedLocation, privateLocation]
     .find((place) => place.ownerId === ownerId && place.id === id) ?? null,
   listLocations: async (ownerId) => [localLocation, savedLocation, privateLocation].filter((place) => place.ownerId === ownerId),
@@ -117,6 +118,18 @@ test('locate and search use the assignment and saved locations of the authentica
   assert.deepEqual(searchJapanese.data.device.map(({ city_id }) => city_id), ['location_a']);
   const response = await handler(request('/daily/weatherNow?city_id=location_c'));
   assert.deepEqual(await responseBody(response, 404), { code: 1005, desc: 'Unknown city' });
+});
+
+test('a failed location response record preserves the compatibility response', async () => {
+  const handler = createDeviceHandler({
+    store: {
+      ...store,
+      recordLocationResponse: async () => { throw new Error('Storage unavailable'); },
+    },
+    provider,
+  });
+  const locate = await responseBody(await handler(request('/daily/locate')));
+  assert.equal(locate.data.city_id, localLocation.id);
 });
 
 test('a synced assignment uses a city ID scoped to the device and supplies its saved coordinates', async () => {

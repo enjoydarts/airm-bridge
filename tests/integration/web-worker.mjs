@@ -1,20 +1,30 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { glob, readFile } from 'node:fs/promises';
+import { glob } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { Miniflare } from 'miniflare';
+import { applyD1Migrations } from '../helpers/d1.mjs';
 
 const origin = 'https://airm-bridge.localhost';
+const deviceOrigin = 'https://api.airm-bridge.localhost';
 const token = 'd'.repeat(64);
 const root = new URL('../../', import.meta.url);
 const date = '2026-07-30';
 const name = 'airm-bridge-management-local';
+const deviceName = 'airm-bridge-device-local';
 
-test('the compiled site uses its private management service and preserves the session cookie', async () => {
+test('the compiled site preserves the session and sees location responses from the device Worker', async () => {
   const moduleRoot = fileURLToPath(new URL('apps/web/.svelte-kit/cloudflare/worker/', root));
   const serverModules = await Array.fromAsync(glob('server/**/*.js', { cwd: moduleRoot }));
+  const apiWorker = {
+    compatibilityDate: date,
+    compatibilityFlags: ['nodejs_compat'],
+    modules: true,
+    scriptPath: fileURLToPath(new URL('dist/edge-worker.mjs', root)),
+    d1Databases: { DB: 'airm-bridge-local-db' },
+  };
   const mf = new Miniflare({
     host: '127.0.0.1',
     port: 0,
@@ -29,25 +39,26 @@ test('the compiled site uses its private management service and preserves the se
       })),
       serviceBindings: { MANAGEMENT_API: name, ASSETS: async () => new Response(null, { status: 404 }) },
     }, {
+      ...apiWorker,
       name,
-      compatibilityDate: date,
-      compatibilityFlags: ['nodejs_compat'],
-      modules: true,
-      scriptPath: fileURLToPath(new URL('dist/edge-worker.mjs', root)),
-      d1Databases: ['DB'],
       ratelimits: { ACCESS_RATE_LIMIT: { namespace_id: '1001', simple: { limit: 30, period: 60 } } },
       bindings: {
         MODE: 'web', ORIGIN: origin, ADMIN_OWNER_ID: 'test-owner',
         ADMIN_LOGIN_SHA256: createHash('sha256').update(token).digest('hex'),
         ADMIN_SESSION_KEY_HEX: 'a'.repeat(64),
       },
+    }, {
+      ...apiWorker,
+      name: deviceName,
+      ratelimits: { ACCESS_RATE_LIMIT: { namespace_id: '1002', simple: { limit: 30, period: 60 } } },
+      bindings: {
+        MODE: 'device', ORIGIN: deviceOrigin, OPEN_METEO_ENABLED: 'true', DEVICE_LIVE_ENABLED: 'true',
+      },
     }],
   });
   try {
     const db = await mf.getD1Database('DB', name);
-    const sql = await readFile(new URL('apps/api/storage/migrations/0001_management.sql', root), 'utf8');
-    await db.batch(sql.split(';').map((statement) => statement.trim()).filter(Boolean)
-      .map((statement) => db.prepare(statement)));
+    await applyD1Migrations(db);
 
     const api = (path, init) => mf.dispatchFetch(origin + '/api/v1/' + path, init);
     assert.equal((await api('devices')).status, 401);
@@ -65,13 +76,41 @@ test('the compiled site uses its private management service and preserves the se
       body: JSON.stringify({ label: 'Local integration fixture' }),
     });
     assert.equal(created.status, 201);
-    const { device } = await created.json();
+    const { device, token: deviceToken } = await created.json();
     const listed = await api('devices', { headers: { cookie } });
     const devices = (await listed.json()).devices;
     assert.equal(listed.status, 200);
     assert.equal(listed.headers.get('cache-control'), 'no-store');
     assert.deepEqual(devices.map((device) => device.label), ['Local integration fixture']);
     assert.equal((await api('devices', { headers: { cookie: 'wrong=1' } })).status, 401);
+
+    const path = 'devices/' + device.id;
+    const syncTokenReply = await api(path + '/sync-token', { method: 'POST', headers: { cookie, origin } });
+    assert.equal(syncTokenReply.status, 200);
+    const { token: syncToken } = await syncTokenReply.json();
+    const observedAt = new Date().toISOString();
+    const sync = await api(path + '/location-sync', {
+      method: 'PUT', headers: { Authorization: 'Bearer ' + syncToken, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        label: 'Synthetic location', latitude: 35, longitude: 139, timezone: 'Asia/Tokyo',
+        observedAt, expectedRevision: 0,
+      }),
+    });
+    assert.equal(sync.status, 200);
+    const preview = async () => {
+      const response = await api(path + '/preview', { headers: { cookie } });
+      assert.equal(response.status, 200);
+      return response.json();
+    };
+    assert.equal((await preview()).assignment.lastServedRevision, null);
+    const deviceWorker = await mf.getWorker(deviceName);
+    const located = await deviceWorker.fetch(deviceOrigin + '/daily/locate', {
+      headers: { Authorization: 'Bearer ' + deviceToken },
+    });
+    assert.equal(located.status, 200);
+    assert.equal((await located.json()).data.name, 'Synthetic location');
+    assert.equal((await preview()).assignment.lastServedRevision, 1);
+
     const revoke = await api('devices/' + device.id, { method: 'DELETE', headers: { cookie, origin } });
     assert.equal(revoke.status, 204);
     const logout = await api('session', { method: 'DELETE', headers: { cookie, origin } });

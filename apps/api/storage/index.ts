@@ -58,6 +58,7 @@ export type Location = Required<LocationInput> & {
 type AssignmentBase = {
   deviceId: string;
   revision: number;
+  lastServedRevision: number | null;
   updatedAt: string;
 };
 
@@ -128,7 +129,10 @@ function locationValues(input: LocationInput): D1Value[] {
 function assignmentFromRow(row: AssignmentRow | undefined): Assignment | null {
   if (!row) return null;
 
-  const state = { deviceId: row.deviceId, revision: row.revision, updatedAt: row.updatedAt };
+  const state = {
+    deviceId: row.deviceId, revision: row.revision,
+    lastServedRevision: row.lastServedRevision, updatedAt: row.updatedAt,
+  };
   const location = {
     ownerId: row.ownerId,
     label: row.label,
@@ -180,7 +184,8 @@ export function createD1Store(db: D1Database, { now = () => new Date() } = {}) {
 
   const lookupAssignment = (deviceWhere: string, ...values: D1Value[]) =>
     statement(`SELECT a.device_id AS deviceId, a.owner_id AS ownerId, a.location_id AS locationId,
-        a.revision, a.updated_at AS updatedAt, a.last_observed_at AS lastObservedAt,
+        a.revision, a.last_served_revision AS lastServedRevision,
+        a.updated_at AS updatedAt, a.last_observed_at AS lastObservedAt,
         COALESCE(l.label, a.sync_label) AS label, l.name_en AS nameEn, l.name_ja AS nameJa, l.country,
         COALESCE(l.latitude, a.sync_latitude) AS latitude,
         COALESCE(l.longitude, a.sync_longitude) AS longitude,
@@ -360,6 +365,15 @@ export function createD1Store(db: D1Database, { now = () => new Date() } = {}) {
     return assignmentFromRow(row ?? undefined);
   }
 
+  async function recordLocationResponse(device: Device, revision: number): Promise<void> {
+    await statement(`UPDATE device_locations AS a SET last_served_revision = a.revision
+      WHERE a.owner_id = ? AND a.device_id = ? AND a.revision = ?
+        AND a.last_served_revision IS NOT a.revision
+        AND EXISTS (SELECT 1 FROM devices AS d WHERE d.owner_id = a.owner_id AND d.id = a.device_id
+          AND d.revoked_at IS NULL AND d.token_version = ?)`,
+    device.ownerId, device.id, revision, device.tokenVersion).run();
+  }
+
   async function assignLocation(
     ownerId: string, deviceId: string, locationId: string, expectedRevision: number,
   ): Promise<AssignmentResult> {
@@ -458,6 +472,6 @@ export function createD1Store(db: D1Database, { now = () => new Date() } = {}) {
     rotateDeviceToken: (ownerId: string, deviceId: string) => rotateToken(ownerId, deviceId, 'device'),
     rotateSyncToken: (ownerId: string, deviceId: string) => rotateToken(ownerId, deviceId, 'sync'),
     revokeSyncToken, authenticateDevice, listLocations, getLocation, createLocation, updateLocation,
-    deleteLocation, getAssignment, assignLocation, syncLocation, listAuditEvents,
+    deleteLocation, getAssignment, recordLocationResponse, assignLocation, syncLocation, listAuditEvents,
   };
 }
