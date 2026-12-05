@@ -1,4 +1,7 @@
 #include "compatibility-path.h"
+#ifdef AIRM_DEVICE_OBSERVATION
+#include "observation-gate.h"
+#endif
 
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
@@ -14,6 +17,11 @@ QNetworkReply *QNetworkAccessManager::get(const QNetworkRequest &request)
         dlvsym(RTLD_NEXT, "_ZN21QNetworkAccessManager3getERK15QNetworkRequest", "Qt_5"));
     if (!original) std::abort();
 
+#ifdef AIRM_DEVICE_OBSERVATION
+    if (const auto path = airm_bridge::compatibilityPath(request.url())) {
+        airm_bridge::recordDeviceObservation(path);
+    }
+#else
     // The lab executable opts in through this marker.
     static const bool optedIn = dlsym(RTLD_DEFAULT, "airm_bridge_lab_client_v1") != nullptr;
     if (optedIn) {
@@ -21,5 +29,6 @@ QNetworkReply *QNetworkAccessManager::get(const QNetworkRequest &request)
             std::fprintf(stderr, "airm-bridge: observed Qt GET %s\n", path);
         }
     }
+#endif
     return original(this, request);
 }

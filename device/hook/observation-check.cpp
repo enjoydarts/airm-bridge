@@ -95,6 +95,15 @@ bool checkPathObservation()
 int main(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
-    return checkPathObservation() ? 0 : 1;
+    if (!checkPathObservation()) return 1;
+    if (app.arguments().value(1) == "--check-observation-revocation") {
+        for (;;) {
+            std::fflush(stdout);
+            const auto command = std::getchar();
+            if (command == EOF) break;
+            if (command != '\n' || !checkPathObservation()) return 1;
+        }
+    }
+    return 0;
 }
 #endif

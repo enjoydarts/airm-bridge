@@ -2,7 +2,8 @@ CXXFLAGS += -std=c++17 -O2 -Wall -Wextra -Werror -fPIC
 QT_CFLAGS := $(shell pkg-config --cflags Qt5Network)
 QT_LIBS := $(shell pkg-config --libs Qt5Network)
 
-.PHONY: all
+.PHONY: all observe-device
+export AIRM_DEVICE_STOCK_SHA256
 all: airm-lab airm-unmarked airm-staging-tls libairm-observe.so libairm-fixture-route.so
 
 airm-lab: lab.cpp observation-check.cpp routing.cpp routing.h compatibility-path.cpp compatibility-path.h staging-fixture.cpp staging-fixture.h
@@ -16,6 +17,12 @@ airm-staging-tls: staging-tls.cpp staging-fixture.cpp staging-fixture.h
 
 libairm-observe.so: observe.cpp observe.map compatibility-path.cpp compatibility-path.h
 	$(CXX) $(CPPFLAGS) $(QT_CFLAGS) $(CXXFLAGS) $(LDFLAGS) -shared -Wl,-z,defs -Wl,--version-script=observe.map $(filter %.cpp,$^) -o $@ $(QT_LIBS) -ldl
+
+observe-device: observe.cpp observation-gate.cpp observation-gate.h observe.map compatibility-path.cpp compatibility-path.h
+	@case "$$AIRM_DEVICE_STOCK_SHA256" in ''|*[!0-9a-f]*) printf '%s\n' 'Supply the approved lowercase stock SHA-256' >&2; exit 1;; esac; \
+	 test "$${#AIRM_DEVICE_STOCK_SHA256}" -eq 64 || { printf '%s\n' 'Supply all 64 SHA-256 characters' >&2; exit 1; }; \
+	 $(CXX) $(CPPFLAGS) $(QT_CFLAGS) $(CXXFLAGS) $(LDFLAGS) -shared -pthread -Wl,-z,defs -Wl,--version-script=observe.map \
+	   -DAIRM_DEVICE_OBSERVATION "-DAIRM_DEVICE_STOCK_SHA256=\"$$AIRM_DEVICE_STOCK_SHA256\"" $(filter %.cpp,$^) -o libairm-device-observe.so $(QT_LIBS) -ldl
 
 libairm-fixture-route.so: fixture-route.cpp fixture-route.map routing.cpp routing.h compatibility-path.cpp compatibility-path.h staging-fixture.cpp staging-fixture.h
 	$(CXX) $(CPPFLAGS) $(QT_CFLAGS) $(CXXFLAGS) $(LDFLAGS) -shared -Wl,-z,defs -Wl,--version-script=fixture-route.map $(filter %.cpp,$^) -o $@ $(QT_LIBS) -ldl

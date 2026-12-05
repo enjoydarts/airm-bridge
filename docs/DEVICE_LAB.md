@@ -62,3 +62,24 @@ In the device probe's default mode, success requires verified TLS and HTTP 503 w
 For an active [time-limited fixture staging window](DEPLOYMENT.md#time-limited-fixture-staging), run `airm-staging-tls --fixture "$fixture_origin" < "$protected_credential_file"`. The file should have mode `0600` and contain the exact fixture origin on the first line and the independent 64-character bearer on the second line, both terminated by a newline. The probe accepts only `https://airm-bridge-fixtures-staging.<subdomain>.workers.dev`, requires the origin bound to the supplied credential, and sends one authenticated `GET /daily/locate`. `result=ok security=verified category=fixture status=200` confirms delivery of the synthetic location. The lab also verifies that a self-signed certificate is rejected before any HTTP request reaches the server.
 
 The CGS2 loader, vendor Qt build, stock process lifetime, and device HTTPS trust store are separate verification gates. Device work requires approval and a recovery plan that preserves the stock binary and watchdog. The laboratory has no device installer or startup integration. [Linux dynamic loader](https://man7.org/linux/man-pages/man8/ld.so.8.html) · [Qt network manager](https://doc.qt.io/archives/qt-5.15/qnetworkaccessmanager.html)
+
+## Device-scoped observation build
+
+Build the separate observer in the audited ARM64 toolchain using the owner's approved executable SHA-256. The default laboratory library uses the independent test executable's marker. The device build instead checks the current process and the private operator permit. Keep the approved digest and the corresponding build in the owner's private workspace.
+
+```sh
+AIRM_DEVICE_STOCK_SHA256="$approved_stock_sha256" make -C device/hook observe-device
+```
+
+`libairm-device-observe.so` requires the running executable to resolve to `/oem/bin/QingSnow2App` and match the pinned digest. It reads the `CLEARGRASS_VERSION` field from `/oem/etc/os-release` and requires `4.5.6_0175`. The `model CGS2` line in the permit records operator identification of the physical unit. The permit also names one PID and an absolute `CLOCK_BOOTTIME` expiry with at most 30 seconds remaining. [Running executable path on Linux](https://man7.org/linux/man-pages/man5/proc_pid_exe.5.html) · [Qt cryptographic hashing](https://doc.qt.io/archives/qt-5.15/qcryptographichash.html)
+
+The private tmpfs directory `/tmp/airm-bridge-observe` has mode `0700` and two root-owned regular files with mode `0600`. `permit` contains the four lines below, each terminated by a newline. `events` starts empty. The observer records up to 64 fixed path labels and boot-relative timestamps. Removing either file, changing its permissions, or letting the permit expire stops observation. The original Qt request continues through the same network manager with its original options.
+
+```text
+airm-bridge-observe-v1
+model CGS2
+pid <approved process ID>
+expires_ms <absolute milliseconds on CLOCK_BOOTTIME>
+```
+
+The synthetic lab checks exact request delegation, refusals for mismatched identity and lease, log isolation, revocation, and expiry. The device build does not arrange a process restart or install the library. Verify the real launch and recovery during the approved device trial.
