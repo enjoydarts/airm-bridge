@@ -13,7 +13,10 @@ import threading
 
 BODY = b"fixture-ok\n"
 TOKEN = "Bearer " + "a" * 64
-MARKER = "airm-bridge: observed Qt GET\n"
+OBSERVED_PATHS = (
+    "/daily/locate", "/daily/searchCity", "/daily/weatherNow",
+    "/daily/hourlyForecasts", "/daily/dailyForecasts",
+)
 
 
 def openssl(*args):
@@ -124,8 +127,7 @@ def check(directory, cert, expected, preload):
             env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             universal_newlines=True, timeout=10, check=False,
         )
-        marker = MARKER if preload else ""
-        if result.returncode or result.stderr != marker:
+        if result.returncode or result.stderr:
             raise RuntimeError("{} {} preload={}: {}".format(cert, expected, preload, result.stderr))
         if expected.startswith("tls-"):
             paths = []
@@ -136,7 +138,26 @@ def check(directory, cert, expected, preload):
         print("{} {} preload={}: pass".format(cert, expected, preload))
 
 
+def check_observation(preload, opted_in=True):
+    env = dict(os.environ)
+    env.pop("LD_PRELOAD", None)
+    if preload:
+        env["LD_PRELOAD"] = str(pathlib.Path("libairm-observe.so").resolve())
+    command = ["./airm-lab", "--observe-paths"] if opted_in else ["./airm-unmarked"]
+    result = subprocess.run(
+        command, env=env, stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE, universal_newlines=True, timeout=10, check=True,
+    )
+    expected = ["airm-bridge: observed Qt GET " + path for path in OBSERVED_PATHS] if preload and opted_in else []
+    if result.stdout != "15 requests delegated unchanged\n" or result.stderr.splitlines() != expected:
+        raise RuntimeError("Unexpected request delegation or observation output for preload={}".format(preload))
+    print("Exact weather path observation preload={} opted-in={}: pass".format(preload, opted_in))
+
+
 def main():
+    check_observation(False)
+    check_observation(True)
+    check_observation(True, opted_in=False)
     with tempfile.TemporaryDirectory() as temporary:
         directory = pathlib.Path(temporary)
         certificates(directory)

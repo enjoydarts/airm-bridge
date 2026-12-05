@@ -1,4 +1,5 @@
 #include "routing.h"
+#include "compatibility-path.h"
 
 #include <QRegularExpression>
 #include <QSslConfiguration>
@@ -12,14 +13,12 @@ std::optional<QNetworkRequest> makeLabRequest(
     const QByteArray &method, const QNetworkRequest &source, const QUrl &loopbackOrigin,
     const QByteArray &fixtureToken)
 {
+    if (method != "GET") return std::nullopt;
     const auto url = source.url();
-    if (method != "GET" || !url.isValid() || url.scheme() != "https"
-        || (url.authority() != "qing.cleargrass.com" && url.authority() != "qing.cleargrass.com:443")
-        || url.hasFragment()) {
-        return std::nullopt;
-    }
+    const auto allowedPath = compatibilityPath(url);
+    if (!allowedPath) return std::nullopt;
 
-    const auto path = url.path(QUrl::FullyEncoded);
+    const auto path = QLatin1String(allowedPath);
     QStringList keys;
     if (path == "/daily/searchCity") {
         keys = QStringList{"name"};
@@ -27,8 +26,6 @@ std::optional<QNetworkRequest> makeLabRequest(
         keys = QStringList{"city_id"};
     } else if (path == "/daily/hourlyForecasts" || path == "/daily/dailyForecasts") {
         keys = QStringList{"city_id", "metric"};
-    } else if (path != "/daily/locate") {
-        return std::nullopt;
     }
 
     if (!loopbackOrigin.isValid() || loopbackOrigin.scheme() != "https"

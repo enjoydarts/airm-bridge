@@ -18,6 +18,7 @@
 #include <cstdio>
 
 extern "C" void airm_bridge_lab_client_v1() {}
+bool checkPathObservation();
 
 namespace {
 
@@ -167,6 +168,7 @@ int main(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
     const auto args = app.arguments();
+    if (args.size() == 2 && args.at(1) == "--observe-paths") return checkPathObservation() ? 0 : 1;
     const auto expected = args.value(3);
     const bool isFixtureSuite = expected == "fixture-suite";
     if (!require(args.size() == (isFixtureSuite ? 5 : 4),

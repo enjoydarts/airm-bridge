@@ -38,7 +38,6 @@ try {
   const origin = (await worker.ready).origin;
   assert.ok(origin.startsWith('https://127.0.0.1:'));
 
-  const marker = 'airm-bridge: observed Qt GET\n';
   const options = { timeout: 45000, env: { ...process.env } };
   delete options.env.LD_PRELOAD;
   const plain = await run(client, [origin, ca, 'fixture-suite', fixtureDirectory], options);
@@ -48,7 +47,7 @@ try {
   options.env.LD_PRELOAD = resolve(library);
   const observed = await run(client, [origin, ca, 'fixture-suite', fixtureDirectory], options);
   assert.equal(observed.stdout, plain.stdout);
-  assert.equal(observed.stderr, marker.repeat(7));
+  assert.equal(observed.stderr, '');
   console.log('ARM64 Qt matched all 7 HTTPS Worker responses with and without the observer.');
 } finally {
   try {

@@ -3,10 +3,13 @@ QT_CFLAGS := $(shell pkg-config --cflags Qt5Network)
 QT_LIBS := $(shell pkg-config --libs Qt5Network)
 
 .PHONY: all
-all: airm-lab libairm-observe.so
+all: airm-lab airm-unmarked libairm-observe.so
 
-airm-lab: lab.cpp routing.cpp routing.h
-	$(CXX) $(CPPFLAGS) $(QT_CFLAGS) $(CXXFLAGS) $(LDFLAGS) -Wl,--export-dynamic lab.cpp routing.cpp -o $@ $(QT_LIBS)
+airm-lab: lab.cpp observation-check.cpp routing.cpp routing.h compatibility-path.cpp compatibility-path.h
+	$(CXX) $(CPPFLAGS) $(QT_CFLAGS) $(CXXFLAGS) $(LDFLAGS) -Wl,--export-dynamic $(filter %.cpp,$^) -o $@ $(QT_LIBS)
 
-libairm-observe.so: observe.cpp observe.map
-	$(CXX) $(CPPFLAGS) $(QT_CFLAGS) $(CXXFLAGS) $(LDFLAGS) -shared -Wl,-z,defs -Wl,--version-script=observe.map observe.cpp -o $@ $(QT_LIBS) -ldl
+airm-unmarked: observation-check.cpp
+	$(CXX) $(CPPFLAGS) $(QT_CFLAGS) $(CXXFLAGS) $(LDFLAGS) -DAIRM_OBSERVATION_STANDALONE $< -o $@ $(QT_LIBS)
+
+libairm-observe.so: observe.cpp observe.map compatibility-path.cpp compatibility-path.h
+	$(CXX) $(CPPFLAGS) $(QT_CFLAGS) $(CXXFLAGS) $(LDFLAGS) -shared -Wl,-z,defs -Wl,--version-script=observe.map $(filter %.cpp,$^) -o $@ $(QT_LIBS) -ldl
