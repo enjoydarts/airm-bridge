@@ -11,12 +11,12 @@
 #include <QNetworkProxy>
 #include <QNetworkReply>
 #include <QPointer>
-#include <QScopedPointer>
 #include <QSslConfiguration>
 #include <QSslKey>
 #include <QTimer>
 #include <algorithm>
 #include <cstdio>
+#include <vector>
 
 extern "C" void airm_bridge_lab_client_v1() {}
 bool checkPathObservation();
@@ -143,6 +143,12 @@ bool verifyFixtures(const QUrl &origin, const QDir &directory, bool isolated)
 
     QNetworkAccessManager manager;
     manager.setProxy(QNetworkProxy::NoProxy);
+    struct PendingFixture {
+        const char *file;
+        QJsonDocument expected;
+        QNetworkReply *reply;
+    };
+    std::vector<PendingFixture> pending;
     for (const auto &test : cases) {
         const auto expected = readFixture(directory, test.file);
         QUrl source("https://qing.cleargrass.com");
@@ -151,14 +157,18 @@ bool verifyFixtures(const QUrl &origin, const QDir &directory, bool isolated)
         const auto routed = airm_bridge::makeLabRequest("GET", sample(source), origin, token);
         if (!require(expected.isObject() && routed.has_value(), test.file)) return false;
 
-        QScopedPointer<QNetworkReply> reply(manager.get(isolated ? sample(source) : *routed));
-        const auto finished = waitForReply(reply.data());
+        pending.push_back({test.file, expected, manager.get(isolated ? sample(source) : *routed)});
+    }
+
+    for (const auto &test : pending) {
+        auto *reply = test.reply;
+        const auto finished = waitForReply(reply);
         const auto status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const auto body = reply->readAll();
         const bool received = finished && reply->error() == QNetworkReply::NoError && status == 200
             && reply->rawHeader("Content-Type") == "application/json; charset=utf-8"
             && reply->rawHeader("Cache-Control") == "no-store"
-            && QJsonDocument::fromJson(body) == expected;
+            && QJsonDocument::fromJson(body) == test.expected;
         if (!received) {
             std::fprintf(stderr, "%s: finished=%d error=%d status=%d body_bytes=%d\n",
                          test.file, finished, int(reply->error()), status, int(body.size()));
