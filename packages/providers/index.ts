@@ -1,5 +1,17 @@
 import type { FixtureSet, Metric } from '@airm-bridge/contracts';
 
+export { createOpenMeteoProvider, OpenMeteoUnavailableError } from './open-meteo.ts';
+export type {
+  OpenMeteoAirQuality,
+  OpenMeteoLocation,
+  OpenMeteoOptions,
+  OpenMeteoPlace,
+  OpenMeteoResult,
+  OpenMeteoSkycon,
+  OpenMeteoWeather,
+  OpenMeteoWeatherReading,
+} from './open-meteo.ts';
+
 export function fixtureProvider(fixtures: FixtureSet) {
   return {
     locate: () => fixtures.locate,
