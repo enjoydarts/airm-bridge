@@ -1,5 +1,7 @@
 import type { FixtureSet, Metric } from '@airm-bridge/contracts';
 
+export { calculateChinaAqi } from './china-aqi.ts';
+export type { ChinaAqiConcentrations } from './china-aqi.ts';
 export { createOpenMeteoProvider, OpenMeteoUnavailableError } from './open-meteo.ts';
 export type {
   OpenMeteoAirQuality,

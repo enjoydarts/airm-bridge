@@ -1,5 +1,6 @@
 #include "routing.h"
 #include "compatibility-path.h"
+#include "staging-fixture.h"
 
 #include <QRegularExpression>
 #include <QSslConfiguration>
@@ -8,15 +9,14 @@
 #include <QUrlQuery>
 
 namespace airm_bridge {
+namespace {
 
-std::optional<QNetworkRequest> makeLabRequest(
-    const QByteArray &method, const QNetworkRequest &source, const QUrl &loopbackOrigin,
-    const QByteArray &fixtureToken)
+std::optional<QNetworkRequest> fixtureRequest(
+    const QNetworkRequest &source, const QUrl &origin, const QByteArray &fixtureToken, bool staging)
 {
-    if (method != "GET") return std::nullopt;
     const auto url = source.url();
     const auto allowedPath = compatibilityPath(url);
-    if (!allowedPath) return std::nullopt;
+    if (!allowedPath || !fixtureTokenValid(fixtureToken)) return std::nullopt;
 
     const auto path = QLatin1String(allowedPath);
     QStringList keys;
@@ -28,16 +28,6 @@ std::optional<QNetworkRequest> makeLabRequest(
         keys = QStringList{"city_id", "metric"};
     }
 
-    if (!loopbackOrigin.isValid() || loopbackOrigin.scheme() != "https"
-        || loopbackOrigin.host() != "127.0.0.1" || loopbackOrigin.port() <= 0
-        || loopbackOrigin.authority() != "127.0.0.1:" + QString::number(loopbackOrigin.port())
-        || (loopbackOrigin.path() != "" && loopbackOrigin.path() != "/")
-        || loopbackOrigin.hasQuery() || loopbackOrigin.hasFragment()) {
-        return std::nullopt;
-    }
-
-    static const QRegularExpression hex256(QStringLiteral("\\A[a-f0-9]{64}\\z"));
-    if (!hex256.match(QString::fromLatin1(fixtureToken)).hasMatch()) return std::nullopt;
     const QUrlQuery sourceQuery(url);
     const auto items = sourceQuery.queryItems(QUrl::FullyEncoded);
     if (items.size() != keys.size()) return std::nullopt;
@@ -52,6 +42,7 @@ std::optional<QNetworkRequest> makeLabRequest(
         if (key == "city_id") {
             static const QRegularExpression cityId(QStringLiteral("\\A[A-Za-z0-9_-]{1,128}\\z"));
             if (!cityId.match(value).hasMatch()) return std::nullopt;
+            if (staging) value = QStringLiteral("test_bridgeville");
         } else if (key == "metric") {
             if (value != "weather" && value != "aqi_us") return std::nullopt;
         } else {
@@ -60,11 +51,12 @@ std::optional<QNetworkRequest> makeLabRequest(
             if (value.isEmpty() || value.size() > 128 || forbidden.match(value).hasMatch()) {
                 return std::nullopt;
             }
+            if (staging) value = QStringLiteral("Riverton");
         }
         query.append(key.toLatin1() + '=' + QUrl::toPercentEncoding(value));
     }
 
-    QUrl destination(loopbackOrigin);
+    QUrl destination(origin);
     destination.setPath(path);
     if (!query.isEmpty()) {
         QByteArray encodedQuery = query.takeFirst();
@@ -86,6 +78,31 @@ std::optional<QNetworkRequest> makeLabRequest(
     tls.setPrivateKey(QSslKey());
     request.setSslConfiguration(tls);
     return request;
+}
+
+}
+
+std::optional<QNetworkRequest> makeLabRequest(
+    const QByteArray &method, const QNetworkRequest &source, const QUrl &loopbackOrigin,
+    const QByteArray &fixtureToken)
+{
+    if (method != "GET" || !loopbackOrigin.isValid() || loopbackOrigin.scheme() != "https"
+        || loopbackOrigin.host() != "127.0.0.1" || loopbackOrigin.port() <= 0
+        || loopbackOrigin.authority() != "127.0.0.1:" + QString::number(loopbackOrigin.port())
+        || (loopbackOrigin.path() != "" && loopbackOrigin.path() != "/")
+        || loopbackOrigin.hasQuery() || loopbackOrigin.hasFragment()) {
+        return std::nullopt;
+    }
+    return fixtureRequest(source, loopbackOrigin, fixtureToken, false);
+}
+
+std::optional<QNetworkRequest> makeStagingFixtureRequest(
+    const QNetworkRequest &source, const StagingFixture &staging)
+{
+    if (!staging.origin.isValid() || !stagingFixtureOrigin(staging.origin.toString(QUrl::FullyEncoded))) {
+        return std::nullopt;
+    }
+    return fixtureRequest(source, staging.origin, staging.token, true);
 }
 
 }

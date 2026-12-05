@@ -39,7 +39,7 @@ Use `staging-fixtures` when a controlled device trial needs the seven synthetic 
 - Generate a fresh hex token from 32 random bytes and set its lowercase SHA-256 digest as the Worker secret `FIXTURE_TOKEN_SHA256`. Compute the digest from the 64 printable token characters without a newline. Supply the independently generated token only as an HTTPS bearer.
 - Validate the package with `npm run cloudflare:check -w apps/api -- --mode staging-fixtures`. Deploy from `apps/api` with `npm exec -- cf deploy --no-provision --mode staging-fixtures --secrets-file <protected-file>`. Keep Preview URLs disabled. Confirm that the correct token yields the synthetic response during the window and HTTP 503 after expiry. Disable the `workers.dev` endpoint when the trial ends.
 
-The [independent Qt probe](DEVICE_LAB.md#standalone-staging-tls-probe) can verify a protected response. Stock app integration is a separate device operation.
+The [independent Qt probe](DEVICE_LAB.md#standalone-staging-tls-probe) can verify a protected response. The [protected fixture suite](DEVICE_LAB.md#protected-staging-fixture-suite) exercises all seven responses through the standalone client's isolated reply library. Stock app integration is a separate device operation.
 
 ## Production gate
 

@@ -41,7 +41,8 @@ COPY apps/web/package.json apps/web/package.json
 COPY packages/contracts/package.json packages/contracts/package.json
 COPY packages/providers/package.json packages/providers/package.json
 RUN npm ci --no-audit --no-fund
-COPY apps/api/worker.ts apps/api/runtime.mjs apps/api/
+COPY apps/api/worker.ts apps/api/runtime.mjs apps/api/display-fixtures.ts apps/api/staging-fixtures.ts apps/api/
+COPY deployment/staging-fixtures.ts deployment/
 COPY packages/ packages/
 COPY fixtures/synthetic/ fixtures/synthetic/
 COPY tests/qt-worker.mjs tests/qt-worker.mjs
@@ -52,7 +53,6 @@ COPY --from=lab /opt/qt-5.14.2/lib/libQt5Core.so.5.14.2 /opt/airm-qt/libQt5Core.
 COPY --from=lab /opt/qt-5.14.2/lib/libQt5Network.so.5.14.2 /opt/airm-qt/libQt5Network.so.5
 COPY --from=lab /usr/lib/aarch64-linux-gnu/libssl.so.1.1 /usr/lib/aarch64-linux-gnu/libcrypto.so.1.1 /opt/airm-qt/
 ENV LD_LIBRARY_PATH=/opt/airm-qt
-USER node
-CMD ["node", "tests/qt-worker.mjs", "/opt/airm-qt/airm-lab", "/opt/airm-qt/libairm-observe.so", "/opt/airm-qt/libairm-fixture-route.so"]
+CMD ["/bin/sh", "-ec", "printf '%s\\n' '127.0.0.1 airm-bridge-fixtures-staging.fixture.workers.dev' >> /etc/hosts && exec setpriv --reuid=node --regid=node --clear-groups --no-new-privs node tests/qt-worker.mjs /opt/airm-qt/airm-lab /opt/airm-qt/libairm-observe.so /opt/airm-qt/libairm-fixture-route.so"]
 
 FROM lab AS default

@@ -24,3 +24,20 @@ The sync endpoint accepts a label, latitude, longitude, IANA timezone, observed 
 The Edge Worker serves one configured HTTPS origin. Mode `web` accepts the management API and sets a host-only Secure, HttpOnly, SameSite cookie for the configured owner after login. Mode `device` serves the device compatibility API with its separate bearer credentials. Both modes use D1 and a rate-limit binding. Optional KV stores provider forecast data under hashed cache keys.
 
 The device compatibility path remains disabled until `DEVICE_LIVE_ENABLED` and `OPEN_METEO_ENABLED` are both explicitly true. Live responses represent unknown present conditions, China AQI, and road restrictions as unavailable. Test how the approved device renders these fields before enabling the live device API. Browser preview and forward geocoding require `OPEN_METEO_ENABLED` only.
+
+## Share a Vistink location observation
+
+Use the location, label, and observation time already collected by your Vistink shortcut. Add a second request to the shortcut so it can submit the observation to both services. Configure each HTTPS destination with its own location sync token.
+
+| Field | Vistink request | AirM-Bridge request |
+| --- | --- | --- |
+| Method and path | `POST /v1/location` | `PUT /api/v1/devices/:id/location-sync` on the management origin |
+| Coordinates | `latitude` and `longitude` rounded to three decimal places | The same numeric coordinates |
+| Label | Optional `label` | Required `label`. Supply a label in the shortcut when sharing observations. |
+| Observation time | `observed_at` with an ISO 8601 offset | The same instant in UTC as `observedAt` |
+| Timezone | No separate field | The observation location's IANA `timezone` |
+| Revision | Managed by Vistink using observation times | `expectedRevision` for the AirM-Bridge device |
+
+Read the initial `assignment.revision` from `GET /api/v1/devices/:id/preview` using a signed-in management session. An unassigned device starts at revision zero. Keep the AirM-Bridge revision from each successful response for the next observation. If delivery is uncertain, retry the same body with the same observation time and revision. On HTTP 409, review the current assignment before sending an update with a new revision so a shared observation cannot silently replace a manual change.
+
+Vistink reports success with HTTP 204. AirM-Bridge reports success with HTTP 200 and a JSON body such as `{"status":"applied","revision":1}`. Check both responses separately.

@@ -13,8 +13,10 @@
 !apps/web/package.json
 !packages/
 !packages/*/
-!packages/*/index.ts
+!packages/*/*.ts
 !packages/*/package.json
+!deployment/
+!deployment/staging-fixtures.ts
 !fixtures/synthetic/
 !fixtures/synthetic/*.json
 !tests/qt-worker.mjs

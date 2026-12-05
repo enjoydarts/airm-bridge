@@ -5,3 +5,15 @@ The provider retrieves weather and US AQI data with separate freshness windows. 
 The provider represents unavailable readings or unknown weather codes as null. US AQI remains separate from other AQI standards. The provider supports forward geocoding. Timeouts and upstream failures have bounded retries, stale results are identified explicitly, and simultaneous fetches for the same cache key share work within a Worker isolate.
 
 These are model forecasts. Display the relevant time, freshness, index standard, and data attribution. Review service eligibility before deployment and include attribution to Open-Meteo and the applicable model providers, including CAMS for air quality. Forward geocoding uses GeoNames data through Open-Meteo. [Weather API](https://open-meteo.com/en/docs) · [Air Quality API](https://open-meteo.com/en/docs/air-quality-api) · [Geocoding API](https://open-meteo.com/en/docs/geocoding-api) · [Plans and usage](https://open-meteo.com/en/pricing)
+
+## Offline China AQI calculation
+
+The providers package exports `calculateChinaAqi` for complete, already averaged inputs. It applies the HJ 633–2026 breakpoints, rounds concentrations as specified by GB/T 8170, and rounds the resulting index up. Supply all concentrations in µg/m³, including CO. An hourly input consists of six one-hour means. A daily input consists of five natural-day means and the day's maximum valid rolling eight-hour ozone mean. The caller supplies the averages and checks their validity. An incomplete input returns `null`. [HJ 633–2026](https://www.mee.gov.cn/ywgz/fgbz/bz/bzwb/jcffbz/202602/t20260225_1144441.shtml) · [HJ 663–2026](https://www.mee.gov.cn/ywgz/fgbz/bz/bzwb/jcffbz/202602/t20260225_1144459.shtml) · [GB/T 8170](https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=7C962A3A9554F626A9305C24B36E6DA6)
+
+```ts
+import { calculateChinaAqi } from './packages/providers/index.ts';
+
+calculateChinaAqi('hourly', { so2: 8, no2: 22, co: 650, o3: 49, pm10: 20, pm2_5: 35 }); // 50
+```
+
+Open-Meteo supplies instantaneous concentrations at hourly timestamps. The live device API therefore returns `aqi: null` and supports the provider's US AQI through `aqi_us`. [Open-Meteo Air Quality API](https://open-meteo.com/en/docs/air-quality-api#hourly-parameter-definition)

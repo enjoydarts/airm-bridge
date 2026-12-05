@@ -1,9 +1,11 @@
 #include "routing.h"
+#include "staging-fixture.h"
 
 #include <QCoreApplication>
 #include <QDir>
 #include <QEventLoop>
 #include <QFile>
+#include <QHostInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -16,6 +18,7 @@
 #include <QTimer>
 #include <algorithm>
 #include <cstdio>
+#include <dlfcn.h>
 #include <vector>
 
 extern "C" void airm_bridge_lab_client_v1() {}
@@ -41,6 +44,7 @@ bool waitForReply(QNetworkReply *reply)
 
 const QByteArray token(64, 'a');
 const QUrl *fixtureOrigin = nullptr;
+std::optional<airm_bridge::StagingFixture> stagingFixture;
 
 QNetworkRequest sample(const QUrl &url)
 {
@@ -113,7 +117,9 @@ QJsonDocument readFixture(const QDir &directory, const char *name)
     return QJsonDocument::fromJson(file.readAll());
 }
 
-bool verifyFixtures(const QUrl &origin, const QDir &directory, bool isolated)
+enum class FixtureDelivery { Direct, Isolated, Staging };
+
+bool verifyFixtures(const QUrl &origin, const QDir &directory, FixtureDelivery delivery)
 {
     const auto location = readFixture(directory, "locate.json");
     const auto search = readFixture(directory, "search-city.json");
@@ -125,8 +131,9 @@ bool verifyFixtures(const QUrl &origin, const QDir &directory, bool isolated)
     if (!require(!cityId.isEmpty() && !searchName.isEmpty(), "Missing fixture city ID or search name"))
         return false;
 
-    const auto city = "city_id=" + QUrl::toPercentEncoding(cityId);
-    const auto name = "name=" + QUrl::toPercentEncoding(searchName);
+    const bool staging = delivery == FixtureDelivery::Staging;
+    const auto city = "city_id=" + QUrl::toPercentEncoding(staging ? QStringLiteral("mock-source-city") : cityId);
+    const auto name = "name=" + QUrl::toPercentEncoding(staging ? QStringLiteral("mock source search") : searchName);
     const struct {
         const char *file;
         const char *path;
@@ -143,6 +150,14 @@ bool verifyFixtures(const QUrl &origin, const QDir &directory, bool isolated)
 
     QNetworkAccessManager manager;
     manager.setProxy(QNetworkProxy::NoProxy);
+    if (staging) {
+        const auto invalid = manager.get(sample(QUrl(QStringLiteral(
+            "https://qing.cleargrass.com/daily/locate?unexpected=mock-source-value"))));
+        if (!require(waitForReply(invalid) && invalid->error() == QNetworkReply::ProtocolInvalidOperationError
+                && !invalid->attribute(QNetworkRequest::HttpStatusCodeAttribute).isValid() && invalid->readAll().isEmpty(),
+                "Unexpected fixture query must fail locally")) return false;
+        delete invalid;
+    }
     struct PendingFixture {
         const char *file;
         QJsonDocument expected;
@@ -154,10 +169,14 @@ bool verifyFixtures(const QUrl &origin, const QDir &directory, bool isolated)
         QUrl source("https://qing.cleargrass.com");
         source.setPath(QString::fromLatin1(test.path));
         if (!test.query.isEmpty()) source.setQuery(QString::fromLatin1(test.query), QUrl::StrictMode);
-        const auto routed = airm_bridge::makeLabRequest("GET", sample(source), origin, token);
-        if (!require(expected.isObject() && routed.has_value(), test.file)) return false;
-
-        pending.push_back({test.file, expected, manager.get(isolated ? sample(source) : *routed)});
+        auto request = sample(source);
+        if (delivery == FixtureDelivery::Direct) {
+            const auto routed = airm_bridge::makeLabRequest("GET", request, origin, token);
+            if (!require(routed.has_value(), test.file)) return false;
+            request = *routed;
+        }
+        if (!require(expected.isObject(), test.file)) return false;
+        pending.push_back({test.file, expected, manager.get(request)});
     }
 
     for (const auto &test : pending) {
@@ -177,6 +196,35 @@ bool verifyFixtures(const QUrl &origin, const QDir &directory, bool isolated)
     }
     std::puts("7 fixture responses matched");
     return true;
+}
+
+bool runStagingFixtures(const QStringList &args)
+{
+    if (!require(args.size() == 4 || args.size() == 5,
+                 "Usage: airm-lab --staging-fixture-suite ORIGIN EXPECTED_FIXTURES [LOOPBACK_CA]")) return false;
+    if (!require(dlsym(RTLD_DEFAULT, "airm_bridge_fixture_route_staging_v1") != nullptr,
+                 "Staging fixture routing library is required")) return false;
+    const auto originText = args.at(2);
+    if (!require(airm_bridge::stagingFixtureOrigin(originText) && QSslSocket::supportsSsl(),
+                 "Staging origin or TLS backend invalid")) return false;
+    const auto credential = airm_bridge::readStagingFixtureToken(originText);
+    if (!require(!credential.isEmpty(), "Staging fixture credential is invalid")) return false;
+    const QUrl origin(originText, QUrl::StrictMode);
+
+    if (args.size() == 5) {
+        // The ephemeral lab CA is confined to the synthetic hostname on loopback.
+        if (!require(origin.host() == "airm-bridge-fixtures-staging.fixture.workers.dev"
+                && QHostInfo::fromName(origin.host()).addresses() == QList<QHostAddress>{QHostAddress::LocalHost},
+                "A staging test CA requires the synthetic loopback hostname")) return false;
+        const auto ca = QSslCertificate::fromPath(args.at(4));
+        if (!require(ca.size() == 1, "Staging test CA is unavailable")) return false;
+        auto config = QSslConfiguration::defaultConfiguration();
+        config.setCaCertificates(ca);
+        QSslConfiguration::setDefaultConfiguration(config);
+    }
+
+    stagingFixture.emplace(airm_bridge::StagingFixture{origin, credential});
+    return verifyFixtures(origin, QDir(args.at(3)), FixtureDelivery::Staging);
 }
 
 bool checkIsolatedReply(const QUrl &origin, const QString &scenario)
@@ -250,11 +298,17 @@ extern "C" const QUrl *airm_bridge_lab_fixture_origin_v1()
     return fixtureOrigin;
 }
 
+extern "C" const airm_bridge::StagingFixture *airm_bridge_lab_staging_fixture_v1()
+{
+    return stagingFixture ? &*stagingFixture : nullptr;
+}
+
 int main(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
     const auto args = app.arguments();
     if (args.size() == 2 && args.at(1) == "--observe-paths") return checkPathObservation() ? 0 : 1;
+    if (args.value(1) == "--staging-fixture-suite") return runStagingFixtures(args) ? 0 : 1;
     const auto expected = args.value(3);
     const bool isolated = expected.startsWith("isolated-") || expected == "fixture-suite-isolated";
     const bool isFixtureSuite = expected == "fixture-suite" || expected == "fixture-suite-isolated";
@@ -271,7 +325,10 @@ int main(int argc, char **argv)
     if (!routingChecks(origin)) return 1;
 
     if (isolated) fixtureOrigin = &origin;
-    if (isFixtureSuite) return verifyFixtures(origin, QDir(args.at(4)), isolated) ? 0 : 1;
+    if (isFixtureSuite) {
+        return verifyFixtures(origin, QDir(args.at(4)), isolated ? FixtureDelivery::Isolated : FixtureDelivery::Direct)
+            ? 0 : 1;
+    }
     if (isolated) return checkIsolatedReply(origin, expected.mid(9)) ? 0 : 1;
 
     auto source = sample(QUrl(QStringLiteral("https://qing.cleargrass.com/daily/locate")));

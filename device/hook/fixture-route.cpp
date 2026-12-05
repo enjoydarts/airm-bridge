@@ -1,4 +1,6 @@
 #include "routing.h"
+#include "compatibility-path.h"
+#include "staging-fixture.h"
 
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -20,7 +22,7 @@ constexpr int timeoutMs = 4000;
 
 class FixtureReply final : public QNetworkReply {
 public:
-    FixtureReply(QNetworkAccessManager *owner, QNetworkRequest source, const QNetworkRequest &destination)
+    FixtureReply(QNetworkAccessManager *owner, QNetworkRequest source, std::optional<QNetworkRequest> destination)
         : QNetworkReply(owner)
     {
         if (owner->autoDeleteReplies()
@@ -31,7 +33,10 @@ public:
         setUrl(source.url());
         setOperation(QNetworkAccessManager::GetOperation);
         open(QIODevice::ReadOnly | QIODevice::Unbuffered);
-        QTimer::singleShot(0, this, [this, destination] { start(destination); });
+        QTimer::singleShot(0, this, [this, destination] {
+            if (destination) start(*destination);
+            else fail(ProtocolInvalidOperationError);
+        });
         QTimer::singleShot(timeoutMs, this, [this] { fail(TimeoutError); });
     }
 
@@ -144,6 +149,8 @@ private:
 
 }
 
+extern "C" void airm_bridge_fixture_route_staging_v1() {}
+
 QNetworkReply *QNetworkAccessManager::createRequest(
     Operation operation, const QNetworkRequest &request, QIODevice *outgoingData)
 {
@@ -154,8 +161,15 @@ QNetworkReply *QNetworkAccessManager::createRequest(
 
     using LabOrigin = const QUrl *(*)();
     static const auto labOrigin = reinterpret_cast<LabOrigin>(dlsym(RTLD_DEFAULT, "airm_bridge_lab_fixture_origin_v1"));
-    if (operation == GetOperation && !outgoingData && labOrigin) {
-        if (const auto origin = labOrigin()) {
+    using LabStaging = const airm_bridge::StagingFixture *(*)();
+    static const auto labStaging = reinterpret_cast<LabStaging>(
+        dlsym(RTLD_DEFAULT, "airm_bridge_lab_staging_fixture_v1"));
+    if (operation == GetOperation && !outgoingData) {
+        const auto staging = labStaging ? labStaging() : nullptr;
+        if (staging && airm_bridge::compatibilityPath(request.url())) {
+            return new FixtureReply(this, request, airm_bridge::makeStagingFixtureRequest(request, *staging));
+        }
+        if (const auto origin = labOrigin ? labOrigin() : nullptr) {
             static const QByteArray token(64, 'a');
             if (const auto routed = airm_bridge::makeLabRequest("GET", request, *origin, token)) {
                 return new FixtureReply(this, request, *routed);

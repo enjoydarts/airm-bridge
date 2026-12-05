@@ -32,6 +32,17 @@ docker run --rm --network none --platform linux/arm64 airm-bridge-fixtures:local
 
 These tests cover fixture delivery, parsing, and the Qt reply lifecycle. Rendering and rollback in the stock application require approved device validation.
 
+## Protected staging fixture suite
+
+The standalone lab client can request all seven responses through the same isolated reply library. It opts in through its own process and accepts only the dedicated fixture staging origin. The token comes from the protected two-line input used by the standalone probe. The route rebuilds the request from an allowlisted path, uses the fixed synthetic search term `Riverton` and city ID `test_bridgeville`, and accepts `weather` and `aqi_us` as forecast metrics. The fresh HTTPS request carries the independent fixture bearer. Unexpected query parameters on a selected path produce a local Qt error. Other requests use the original caller's path and transport.
+
+```sh
+LD_PRELOAD="$absolute_fixture_router" "$airm_lab" --staging-fixture-suite \
+  "$fixture_origin" "$expected_fixture_directory" < "$protected_credential_file"
+```
+
+Populate the expected directory with the seven public JSON fixtures at the configured window start using `buildDisplayFixtures`, as shown in the [integration test](../tests/qt-worker.mjs). The client compares the complete JSON in all seven replies and reports a failure without printing the bearer or response data. A live staging run uses the platform trust store. The isolated Docker image sets a hostname entry inside the container and runs the test as an unprivileged user. The ephemeral lab CA is limited to this synthetic loopback hostname. The test verifies that an untrusted certificate prevents HTTP requests, an expired window produces errors, and source queries and credentials stay off the wire.
+
 ## Standalone staging TLS probe
 
 `airm-staging-tls` takes one origin in the form `https://airm-bridge-device-staging.<subdomain>.workers.dev`. Run it as a standalone binary with the platform's existing trust store. It sends one anonymous `GET /daily/locate` with peer and hostname verification, TLS 1.2 or later, and an eight-second deadline. The request bypasses proxies and disables redirect following and credential reuse. [Qt request controls](https://doc.qt.io/archives/qt-5.15/qnetworkrequest.html) · [Qt TLS configuration](https://doc.qt.io/qt-6/qsslconfiguration.html)

@@ -14,5 +14,5 @@
     "allowImportingTsExtensions": true,
     "noEmit": true
   },
-  "include": ["apps/api/**/*.ts", "packages/**/*.ts", "deployment/**/*.ts"]
+  "include": ["apps/api/**/*.ts", "packages/**/*.ts", "deployment/**/*.ts", "device/scripts/release/*.ts"]
 }

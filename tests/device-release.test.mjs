@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import {
   chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync,
   rmSync, statSync, symlinkSync, writeFileSync,
@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
 const script = fileURLToPath(new URL('../device/scripts/release/release.sh', import.meta.url));
+const bundleScript = fileURLToPath(new URL('../device/scripts/release/bundle.ts', import.meta.url));
 const shell = process.env.AIRM_RELEASE_TEST_SHELL ?? '/bin/sh';
 const model = 'CGS2';
 const firmware = '4.5.6_0175';
@@ -89,6 +90,122 @@ function assertState(device, current, previous = '') {
 function assertMode(path, expected) {
   assert.equal(statSync(path).mode & 0o777, expected, path);
 }
+
+function prepareSignedBundle(t) {
+  const device = setup(t);
+  const artifacts = join(device.workspace, 'build');
+  const directory = join(device.workspace, 'signed');
+  const secret = join(device.workspace, 'release-key.pem');
+  const trusted = join(device.workspace, 'release-public.pem');
+  const keys = generateKeyPairSync('ed25519');
+  mkdirSync(artifacts);
+  writeFileSync(secret, keys.privateKey.export({ format: 'pem', type: 'pkcs8' }), { mode: 0o600 });
+  writeFileSync(trusted, keys.publicKey.export({ format: 'pem', type: 'spki' }));
+  writeFileSync(join(artifacts, hook), Buffer.alloc(130_000, 0x41));
+  return { device, artifacts, directory, secret, trusted, keys };
+}
+
+function bundleCommand(...args) {
+  const result = spawnSync(process.execPath, [bundleScript, ...args], { encoding: 'utf8', timeout: 3000 });
+  assert.ifError(result.error);
+  return result;
+}
+
+function createBundle(fixture, output = fixture.directory) {
+  return bundleCommand('create', fixture.artifacts, output, sha256(stock), fixture.secret);
+}
+
+test('a verified Ed25519 bundle supplies the digest for a disabled staged install', (t) => {
+  const fixture = prepareSignedBundle(t);
+  const { artifacts, directory, device, trusted, secret } = fixture;
+  writeFileSync(join(artifacts, agent), 'optional synthetic agent');
+  writeFileSync(join(artifacts, 'QingSnow2App'), stock);
+  writeFileSync(join(artifacts, 'device-token.txt'), 'synthetic secret');
+  success(createBundle(fixture));
+  assert.deepEqual(readdirSync(directory).sort(), [agent, hook, 'manifest', 'manifest.sig'].sort());
+
+  const manifest = readFileSync(join(directory, 'manifest'));
+  const verified = bundleCommand('verify', directory, trusted);
+  success(verified);
+  const digest = sha256(manifest);
+  assert.equal(verified.stdout, `${digest}\n`);
+
+  // Check the shell installer still verifies the staged bytes after host verification.
+  writeFileSync(join(directory, hook), 'changed after bundle verification');
+  failure(install(device, { directory, digest }), /Artifact digest mismatch/);
+  writeFileSync(join(directory, hook), readFileSync(join(artifacts, hook)));
+  success(install(device, { directory, digest }));
+  assertState(device, { digest });
+  const installed = join(device.managed, 'releases', digest);
+  assert.deepEqual(readFileSync(join(installed, 'lib', hook)), readFileSync(join(artifacts, hook)));
+  assert.equal(readFileSync(join(installed, 'bin', agent), 'utf8'), 'optional synthetic agent');
+
+  const second = join(device.workspace, 'second');
+  success(bundleCommand('create', artifacts, second, sha256(stock), secret));
+  assert.deepEqual(readFileSync(join(second, 'manifest')), manifest);
+  assert.deepEqual(readFileSync(join(second, 'manifest.sig')), readFileSync(join(directory, 'manifest.sig')));
+});
+
+test('verification rejects a different key and changes to the signed metadata or payload', (t) => {
+  const fixture = prepareSignedBundle(t);
+  const { directory, device, trusted } = fixture;
+  success(createBundle(fixture));
+  const different = join(device.workspace, 'different.pem');
+  const { publicKey } = generateKeyPairSync('ed25519');
+  writeFileSync(different, publicKey.export({ format: 'pem', type: 'spki' }));
+  for (const key of [different, fixture.secret]) {
+    const result = bundleCommand('verify', directory, key);
+    failure(result, /signature|public key/iu);
+    assert.equal(result.stdout, '');
+  }
+  const path = join(directory, 'manifest');
+  const manifest = readFileSync(path);
+  writeFileSync(path, Buffer.concat([manifest, Buffer.from('extra\n')]));
+  failure(bundleCommand('verify', directory, trusted), /signature/iu);
+  writeFileSync(path, manifest);
+  writeFileSync(join(directory, hook), 'modified content');
+  failure(bundleCommand('verify', directory, trusted), /artifact.*digest/iu);
+});
+
+test('verification rejects signed unsupported manifests and unexpected bundle entries', (t) => {
+  const fixture = prepareSignedBundle(t);
+  const { directory, keys, trusted } = fixture;
+  success(createBundle(fixture));
+  const path = join(directory, 'manifest');
+  const signature = join(directory, 'manifest.sig');
+  const manifest = readFileSync(path, 'utf8');
+  const unsupported = Buffer.from(manifest.replace(firmware, '9.9.9_0000'));
+  writeFileSync(path, unsupported);
+  writeFileSync(signature, sign(null, unsupported, keys.privateKey));
+  failure(bundleCommand('verify', directory, trusted), /unsupported.*manifest/iu);
+  writeFileSync(path, manifest);
+  writeFileSync(signature, sign(null, Buffer.from(manifest), keys.privateKey));
+  writeFileSync(join(directory, 'extra'), 'not declared');
+  failure(bundleCommand('verify', directory, trusted), /unexpected.*bundle/iu);
+});
+
+test('bundle creation preserves existing paths and refuses symlinks, exposed keys, and renamed stock', (t) => {
+  const fixture = prepareSignedBundle(t);
+  const { artifacts, directory, secret } = fixture;
+  mkdirSync(directory);
+  writeFileSync(join(directory, 'existing'), 'keep');
+  failure(createBundle(fixture), /already exists/iu);
+  assert.equal(readFileSync(join(directory, 'existing'), 'utf8'), 'keep');
+  rmSync(directory, { recursive: true });
+
+  chmodSync(secret, 0o644);
+  failure(createBundle(fixture), /private key.*permissions/iu);
+  chmodSync(secret, 0o600);
+  rmSync(join(artifacts, hook));
+  symlinkSync(fixture.device.stockFile, join(artifacts, hook));
+  failure(createBundle(fixture), /regular file/iu);
+  assert.equal(existsSync(directory), false);
+
+  rmSync(join(artifacts, hook));
+  writeFileSync(join(artifacts, hook), stock);
+  failure(createBundle(fixture), /stock application/iu);
+  assert.equal(existsSync(directory), false);
+});
 
 test('stages only the declared files with private modes and a disabled selector', (t) => {
   const device = setup(t);

@@ -1,9 +1,11 @@
 from contextlib import contextmanager
 import os
 from pathlib import Path
+import select
 import shutil
 import subprocess
 import sys
+import time
 import unittest
 
 
@@ -70,9 +72,19 @@ def invoke(path=TARGET, environment=ENV):
     )
 
 
-def arm(contents="activate\n"):
+def arm(contents=None, seconds=10):
+    if contents is None:
+        # CLOCK_BOOTTIME is 7 on Linux. Python 3.6 omits the named constant.
+        now = time.clock_gettime(getattr(time, "CLOCK_BOOTTIME", 7))
+        contents = "expires_ms={}\n".format(int((now + seconds) * 1000))
     with os.fdopen(os.open(str(MARKER), os.O_CREAT | os.O_WRONLY | os.O_EXCL, 0o600), "w") as marker:
         marker.write(contents)
+
+
+def ready(process):
+    if select.select([process.stdout], [], [], 5)[0]:
+        return process.stdout.readline()
+    return ""
 
 
 class OneShotIntegration(unittest.TestCase):
@@ -118,6 +130,97 @@ class OneShotIntegration(unittest.TestCase):
         with overlay():
             self.assertLaunch()
             self.assertEqual(target_mount_count(), 0)
+
+    def test_expired_and_excessive_leases_use_original_environment(self):
+        for seconds in (-1, 90):
+            with self.subTest(seconds=seconds):
+                arm(seconds=seconds)
+                with overlay():
+                    self.assertLaunch()
+                    self.assertEqual(target_mount_count(), 0)
+                self.assertFalse(MARKER.exists())
+
+    def test_guard_expires_even_after_controller_is_killed(self):
+        controller_source = (
+            "import subprocess, sys, time\n"
+            "guard = subprocess.Popen([sys.argv[1], '--guard'], start_new_session=True,\n"
+            "                         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,\n"
+            "                         stderr=subprocess.DEVNULL, universal_newlines=True)\n"
+            "print(guard.stdout.readline().strip(), flush=True)\n"
+            "time.sleep(30)\n"
+        )
+        arm(seconds=3)
+        with subprocess.Popen([sys.executable, "-c", controller_source, str(WRAPPER)],
+                              stdout=subprocess.PIPE, universal_newlines=True) as controller:
+            try:
+                self.assertEqual(ready(controller), "ready\n")
+                self.assertEqual(target_mount_count(), 1)
+            finally:
+                controller.kill()
+                controller.wait(timeout=5)
+
+        deadline = time.monotonic() + 5
+        while target_mount_count() and time.monotonic() < deadline:
+            time.sleep(0.025)
+        self.assertEqual(target_mount_count(), 0)
+        self.assertFalse(MARKER.exists())
+        self.assertLaunch()
+
+    def test_guard_allows_one_launch_and_keeps_other_mounts(self):
+        ALIAS.touch()
+        arm(seconds=3)
+        with overlay(REFERENCE, ALIAS):
+            with subprocess.Popen([str(WRAPPER), "--guard"], stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                  universal_newlines=True) as guard:
+                try:
+                    self.assertEqual(ready(guard), "ready\n")
+                    self.assertLaunch(ACTIVE)
+                    self.assertEqual(target_mount_count(), 0)
+                    self.assertFalse(MARKER.exists())
+                    self.assertLaunch()
+                finally:
+                    _, errors = guard.communicate(timeout=5)
+                self.assertEqual(guard.returncode, 0, errors)
+                self.assertTrue(any(record[4] == str(ALIAS) for record in mountinfo()))
+
+    def test_guard_refuses_a_mount_it_did_not_install(self):
+        arm()
+        with overlay(REFERENCE):
+            guard = subprocess.run([str(WRAPPER), "--guard"], stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=5)
+            self.assertNotEqual(guard.returncode, 0)
+            self.assertEqual(guard.stdout, b"")
+            self.assertEqual(target_mount_count(), 1)
+            self.assertTrue(MARKER.exists())
+
+    def test_guard_keeps_a_replacement_mount_of_the_same_file(self):
+        arm(seconds=3)
+        with subprocess.Popen([str(WRAPPER), "--guard"], stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              universal_newlines=True) as guard:
+            self.assertEqual(ready(guard), "ready\n")
+            subprocess.run(["umount", "--lazy", str(TARGET)], check=True, timeout=5)
+            with overlay():
+                _, errors = guard.communicate(timeout=5)
+                self.assertNotEqual(guard.returncode, 0, errors)
+                self.assertEqual(target_mount_count(), 1)
+                self.assertFalse(MARKER.exists())
+        self.assertLaunch()
+
+    def test_guard_rolls_back_when_the_readiness_pipe_is_closed(self):
+        read_end, write_end = os.pipe()
+        os.close(read_end)
+        arm(seconds=20)
+        try:
+            guard = subprocess.run([str(WRAPPER), "--guard"], stdin=subprocess.DEVNULL,
+                                   stdout=write_end, stderr=subprocess.PIPE, timeout=5)
+            self.assertEqual(guard.returncode, 0, guard.stderr)
+        finally:
+            os.close(write_end)
+        self.assertEqual(target_mount_count(), 0)
+        self.assertFalse(MARKER.exists())
+        self.assertLaunch()
 
     def test_symlink_marker_is_ignored(self):
         ALIAS.write_text("activate\n")

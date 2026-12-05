@@ -1,3 +1,5 @@
+#include "staging-fixture.h"
+
 #include <QCoreApplication>
 #include <QEventLoop>
 #include <QJsonDocument>
@@ -10,28 +12,12 @@
 #include <QSslKey>
 #include <QSslSocket>
 #include <QTimer>
-#include <array>
 #include <cstdio>
-#include <unistd.h>
 
 namespace {
 
 constexpr int deadlineMs = 8000;
 constexpr int maxBody = 1024;
-
-QByteArray readFixtureCredential(const QString &origin)
-{
-    if (isatty(STDIN_FILENO)) return {};
-    std::array<char, 256> input{};
-    const auto size = std::fread(input.data(), 1, input.size(), stdin);
-    if (std::ferror(stdin) || size == input.size()) return {};
-    const QByteArray payload(input.data(), static_cast<int>(size));
-    const QByteArray prefix = origin.toLatin1() + '\n';
-    if (!payload.startsWith(prefix) || payload.size() != prefix.size() + 65 || !payload.endsWith('\n')) return {};
-    const auto token = payload.mid(prefix.size(), 64);
-    static const QRegularExpression tokenPattern(QStringLiteral("\\A[a-f0-9]{64}\\z"));
-    return tokenPattern.match(QString::fromLatin1(token)).hasMatch() ? token : QByteArray();
-}
 
 int report(bool success, const char *security, const char *category, int status = 0)
 {
@@ -46,15 +32,14 @@ int main(int argc, char **argv)
 {
     qInstallMessageHandler([](QtMsgType, const QMessageLogContext &, const QString &) {});
     const bool fixture = argc == 3 && QByteArray(argv[1]) == "--fixture";
-    const auto role = fixture ? QStringLiteral("fixtures") : QStringLiteral("device");
-    const QRegularExpression stagingOrigin(QStringLiteral(
-        "\\Ahttps://airm-bridge-%1-staging\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.workers\\.dev\\z").arg(role));
+    const QRegularExpression deviceOrigin(QStringLiteral(
+        "\\Ahttps://airm-bridge-device-staging\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.workers\\.dev\\z"));
     const int originIndex = fixture ? 2 : 1;
     const QString origin = argc == originIndex + 1 ? QString::fromLatin1(argv[originIndex]) : QString();
-    if (!stagingOrigin.match(origin).hasMatch())
+    if (!(fixture ? airm_bridge::stagingFixtureOrigin(origin) : deviceOrigin.match(origin).hasMatch()))
         return report(false, "not_attempted", "invalid_origin");
 
-    const auto fixtureToken = fixture ? readFixtureCredential(origin) : QByteArray();
+    const auto fixtureToken = fixture ? airm_bridge::readStagingFixtureToken(origin) : QByteArray();
     if (fixture && fixtureToken.isEmpty()) return report(false, "not_attempted", "invalid_fixture_credential");
 
     QCoreApplication app(argc, argv);

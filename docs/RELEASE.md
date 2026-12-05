@@ -2,6 +2,22 @@
 
 The release lifecycle stages artifacts under the managed directory in a supplied filesystem root. It verifies the model, firmware, stock application digest, manifest digest and complete artifact list before publishing a disabled selector. Releases are published atomically. Rollback verifies the saved prior release and current stock digest. Uninstall removes owned artifacts and preserves unowned content. The disabled selector is currently local test state.
 
+## Prepare and verify a signed bundle
+
+Run the bundle tool on a development machine with the project's supported Node.js version. Use an audited build output directory containing `libairm-observe.so` and, when available, `airm-bridge-agent`. Supply the approved stock application SHA-256. The tool creates a new directory with the declared project artifacts, a canonical manifest, and a detached Ed25519 signature. The output directory must be new. The signing key is an owner-only Ed25519 PEM private key. Keep the key offline and outside the bundle. [Node.js signature API](https://nodejs.org/docs/latest-v24.x/api/crypto.html#cryptosignalgorithm-data-key-callback)
+
+```sh
+node device/scripts/release/bundle.ts create \
+  "$build_dir" "$bundle_dir" "$stock_sha256" "$release_private_pem"
+
+manifest_sha256=$(node device/scripts/release/bundle.ts verify \
+  "$bundle_dir" "$independently_trusted_public_pem")
+```
+
+The release operator obtains the PEM public key through a trusted channel independently of the bundle. Verification checks the signature, supported target, exact file list, and contents. A successful verification prints just the SHA-256 pin for the installer. The installer checks that pin and the artifact digests again during staging. Keep each verified bundle and its pin together when transferring it to the staging environment.
+
+## Exercise the lifecycle in a disposable device root
+
 Run the lifecycle tests with a fake device root on your development machine.
 
 ```sh

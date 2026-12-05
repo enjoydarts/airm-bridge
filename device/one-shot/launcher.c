@@ -1,20 +1,27 @@
 #define _GNU_SOURCE
+#include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/auxv.h>
+#include <sys/file.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #define FIXTURE_ROOT "/tmp/airm-one-shot-fixture"
 #define TARGET_NAME "app"
 
 static const char target_path[] = FIXTURE_ROOT "/" TARGET_NAME;
+static const char wrapper_path[] = FIXTURE_ROOT "/wrapper";
 static const char marker_name[] = "activate";
-static const char marker_contents[] = "activate\n";
+static const char deadline_prefix[] = "expires_ms=";
+static const uint64_t maximum_lease_ms = 30000;
 static char indicator[] = "AIRM_SYNTHETIC_ONESHOT=1";
 extern char **environ;
 
@@ -99,20 +106,52 @@ static bool read_fixture_file(int root, const char *name, struct stat *status, u
     return *id != 0;
 }
 
-static bool consume_marker(int root) {
+static int open_marker(int root, struct stat *status) {
     int fd = openat(root, marker_name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (fd >= 0 && (fstat(fd, status) != 0 || !trusted_regular(status) ||
+        (status->st_mode & 0777) != 0600 || status->st_nlink != 1)) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+static uint64_t boottime_ms(void) {
+    struct timespec now;
+    if (clock_gettime(CLOCK_BOOTTIME, &now) != 0) {
+        return 0;
+    }
+    return (uint64_t)now.tv_sec * 1000 + (uint64_t)now.tv_nsec / 1000000;
+}
+
+static uint64_t active_deadline(int fd) {
+    char content[32];
+    const size_t prefix_length = sizeof(deadline_prefix) - 1;
+    ssize_t bytes = read(fd, content, sizeof(content));
+    if (bytes <= (ssize_t)prefix_length + 1 || bytes >= (ssize_t)sizeof(content) ||
+        memcmp(content, deadline_prefix, prefix_length) != 0 || content[bytes - 1] != '\n') {
+        return 0;
+    }
+    uint64_t deadline = 0;
+    for (size_t i = prefix_length; i < (size_t)bytes - 1; ++i) {
+        if (content[i] < '0' || content[i] > '9') {
+            return 0;
+        }
+        deadline = deadline * 10 + (unsigned)(content[i] - '0');
+    }
+    uint64_t now = boottime_ms();
+    return now != 0 && deadline > now && deadline - now <= maximum_lease_ms ? deadline : 0;
+}
+
+static bool consume_marker(int root) {
+    struct stat status;
+    int fd = open_marker(root, &status);
     if (fd < 0) {
         return false;
     }
-    struct stat status;
-    bool trusted = fstat(fd, &status) == 0 && trusted_regular(&status) &&
-                   (status.st_mode & 0777) == 0600 && status.st_nlink == 1;
-    char content[sizeof(marker_contents)];
-    ssize_t bytes = trusted ? read(fd, content, sizeof(content)) : -1;
+    uint64_t deadline = active_deadline(fd);
     close(fd);
-    return trusted && unlinkat(root, marker_name, 0) == 0 &&
-           bytes == (ssize_t)sizeof(marker_contents) - 1 &&
-           memcmp(content, marker_contents, sizeof(marker_contents) - 1) == 0;
+    return unlinkat(root, marker_name, 0) == 0 && deadline != 0;
 }
 
 static char **activated_environment(void) {
@@ -136,17 +175,84 @@ static int refuse(void) {
     return 125;
 }
 
+static bool restored_original(int root, unsigned root_id, const struct stat *reference) {
+    struct stat target;
+    unsigned target_id;
+    return read_fixture_file(root, TARGET_NAME, &target, &target_id) &&
+           target_id == root_id && same_inode(reference, &target);
+}
+
+static void wait_until(uint64_t deadline) {
+    struct timespec wake = {
+        .tv_sec = (time_t)(deadline / 1000),
+        .tv_nsec = (long)(deadline % 1000) * 1000000,
+    };
+    while (clock_nanosleep(CLOCK_BOOTTIME, TIMER_ABSTIME, &wake, NULL) == EINTR) {
+    }
+}
+
+static int guard_fixture(int root, unsigned root_id, const struct stat *wrapper, unsigned self_id) {
+    struct stat reference, marker;
+    unsigned reference_id;
+    if (self_id != root_id || mount_state_at_target(root_id, self_id) != RESTORED ||
+        !read_fixture_file(root, "original", &reference, &reference_id) || reference_id != root_id ||
+        same_inode(&reference, wrapper) || !restored_original(root, root_id, &reference) ||
+        signal(SIGPIPE, SIG_IGN) == SIG_ERR) {
+        return refuse();
+    }
+    int lease = open_marker(root, &marker);
+    if (lease < 0) {
+        return refuse();
+    }
+    uint64_t deadline = active_deadline(lease);
+    if (deadline == 0 || mount(wrapper_path, target_path, NULL, MS_BIND, NULL) != 0) {
+        return refuse();
+    }
+
+    // Keep the mount referenced so a later mount cannot reuse this ID.
+    int pinned = openat(root, TARGET_NAME, O_PATH | O_NOFOLLOW | O_CLOEXEC);
+    unsigned pinned_id = pinned < 0 ? 0 : mount_id(pinned);
+    struct stat mounted;
+    if (pinned_id == 0 || fstat(pinned, &mounted) != 0 || !same_inode(&mounted, wrapper) ||
+        mount_state_at_target(root_id, pinned_id) != OVERLAY) {
+        return refuse();
+    }
+
+    if (flock(root, LOCK_UN) == 0 && puts("ready") >= 0 && fflush(stdout) == 0) {
+        wait_until(deadline);
+    }
+    if (flock(root, LOCK_EX) != 0) {
+        return refuse();
+    }
+    struct stat current_marker;
+    bool marker_cleared = true;
+    if (fstatat(root, marker_name, &current_marker, AT_SYMLINK_NOFOLLOW) == 0 &&
+        same_inode(&marker, &current_marker)) {
+        marker_cleared = unlinkat(root, marker_name, 0) == 0;
+    }
+
+    enum mount_state state = mount_state_at_target(root_id, pinned_id);
+    if (state == OVERLAY) {
+        if (umount2(target_path, MNT_DETACH | UMOUNT_NOFOLLOW) != 0) {
+            return refuse();
+        }
+        state = mount_state_at_target(root_id, pinned_id);
+    }
+    return marker_cleared && state == RESTORED && restored_original(root, root_id, &reference) ? 0 : refuse();
+}
+
 int main(int argc, char *argv[]) {
-    (void)argc;
     const char *invocation = (const char *)getauxval(AT_EXECFN);
-    if (invocation == NULL || strcmp(invocation, target_path) != 0) {
+    bool guard = invocation != NULL && strcmp(invocation, wrapper_path) == 0 &&
+                 argc == 2 && strcmp(argv[1], "--guard") == 0;
+    if (!guard && (invocation == NULL || strcmp(invocation, target_path) != 0)) {
         return refuse();
     }
 
     int root = open(FIXTURE_ROOT, O_RDONLY | O_NOFOLLOW | O_DIRECTORY | O_CLOEXEC);
     struct stat root_status;
     if (root < 0 || fstat(root, &root_status) != 0 || root_status.st_uid != 0 ||
-        (root_status.st_mode & 0777) != 0700) {
+        (root_status.st_mode & 0777) != 0700 || flock(root, LOCK_EX) != 0) {
         return refuse();
     }
     unsigned root_id = mount_id(root);
@@ -154,9 +260,15 @@ int main(int argc, char *argv[]) {
     struct stat self, wrapper;
     unsigned wrapper_id;
     unsigned self_id = executable >= 0 ? mount_id(executable) : 0;
-    if (root_id == 0 || self_id == 0 || self_id == root_id || fstat(executable, &self) != 0 ||
+    if (root_id == 0 || self_id == 0 || fstat(executable, &self) != 0 ||
         !read_fixture_file(root, "wrapper", &wrapper, &wrapper_id) || wrapper_id != root_id ||
         !same_inode(&self, &wrapper)) {
+        return refuse();
+    }
+    if (guard) {
+        return guard_fixture(root, root_id, &wrapper, self_id);
+    }
+    if (self_id == root_id) {
         return refuse();
     }
 
