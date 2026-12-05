@@ -1,0 +1,172 @@
+import { expect, test } from '@playwright/test';
+
+const device = {
+  id: 'test-device', label: 'Synthetic device', lastSeenAt: null, revokedAt: null,
+  tokenVersion: 1, syncTokenVersion: 0, syncTokenEnabled: false,
+};
+const home = { id: 'place-a', label: 'Synthetic home', latitude: 1, longitude: 2, timezone: 'UTC' };
+const office = { id: 'place-b', label: 'Synthetic office', latitude: 3, longitude: 4, timezone: 'UTC' };
+
+test('an expired session redirects to login without placing credentials in the URL', async ({ page }) => {
+  await page.route('**/api/v1/devices', (route) => route.fulfill({ status: 401, json: { error: 'unauthorized' } }));
+  await page.goto('/devices');
+  await expect(page).toHaveURL(/\/login$/u);
+  await expect(page.getByLabel('Administrator token')).toBeVisible();
+});
+
+test('login posts the administrator token as JSON and opens the console', async ({ page }) => {
+  const token = 'b'.repeat(64);
+  await page.route('**/api/v1/session', (route) => {
+    const request = route.request();
+    expect(request.method()).toBe('POST');
+    expect(request.postDataJSON()).toEqual({ token });
+    return route.fulfill({ status: 204 });
+  });
+  await page.route('**/api/v1/devices', (route) => route.fulfill({ json: { devices: [] } }));
+  await page.goto('/login');
+  await page.getByLabel('Administrator token').fill(token);
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await expect(page).toHaveURL(/\/devices$/u);
+  await expect(page.getByText('You have no registered devices yet.')).toBeVisible();
+});
+
+test('a device token is visible once and stays out of browser storage', async ({ page }) => {
+  let created = false;
+  const token = 'a'.repeat(64);
+  await page.route('**/api/v1/devices', (route) => {
+    if (route.request().method() === 'POST') {
+      created = true;
+      return route.fulfill({ status: 201, json: { device, token } });
+    }
+    return route.fulfill({ json: { devices: created ? [device] : [] } });
+  });
+  await page.route('**/api/v1/devices/test-device/preview', (route) => route.fulfill({
+    json: { device, assignment: null, preview: null },
+  }));
+  await page.goto('/devices');
+  await page.getByLabel('Device name').fill(device.label);
+  await page.getByRole('button', { name: 'Register device' }).click();
+  await expect(page.getByText(token, { exact: true })).toBeVisible();
+  await expect(page).not.toHaveURL(new RegExp(token));
+  expect(await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]))).not.toContain(token);
+  await page.reload();
+  await expect(page.getByRole('link', { name: device.label })).toBeVisible();
+  await expect(page.getByText(token, { exact: true })).toHaveCount(0);
+});
+
+test('assignment conflicts refresh the revision and wait for a second confirmation', async ({ page }) => {
+  let revision = 3;
+  let assigned = home;
+  const writes: unknown[] = [];
+  const assignment = () => ({
+    source: 'manual', locationId: assigned.id, location: assigned, revision,
+    updatedAt: '2026-01-01T00:00:00Z', observedAt: null,
+  });
+
+  await page.route('**/api/v1/locations', (route) => route.fulfill({ json: { locations: [home, office] } }));
+  await page.route('**/api/v1/devices/test-device/preview', (route) => route.fulfill({
+    json: { device, assignment: assignment(), preview: null },
+  }));
+  await page.route('**/api/v1/devices/test-device/location', (route) => {
+    writes.push(route.request().postDataJSON());
+    revision += 1;
+    if (writes.length === 1) return route.fulfill({ status: 409, json: { error: 'conflict', revision } });
+    assigned = office;
+    return route.fulfill({ json: { status: 'applied', assignment: assignment() } });
+  });
+
+  await page.goto('/devices/test-device');
+  await page.getByLabel('Saved location').selectOption(office.id);
+  await page.getByRole('button', { name: 'Assign location' }).click();
+  await expect(page.getByRole('alert')).toContainText('changed while you were editing');
+  expect(writes).toEqual([{ locationId: office.id, expectedRevision: 3 }]);
+  await expect(page.getByRole('button', { name: 'Assign location' })).toBeEnabled();
+  await page.getByRole('button', { name: 'Assign location' }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'Location assigned' })).toBeVisible();
+  expect(writes).toEqual([
+    { locationId: office.id, expectedRevision: 3 }, { locationId: office.id, expectedRevision: 4 },
+  ]);
+});
+
+test('GPS denial still allows manual coordinates to be reviewed and saved on a phone', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 667 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'geolocation', {
+      value: { getCurrentPosition: (_success: unknown, fail: PositionErrorCallback) => fail({
+        code: 1, message: 'Denied', PERMISSION_DENIED: 1, POSITION_UNAVAILABLE: 2, TIMEOUT: 3,
+      }) },
+    });
+  });
+  let saved = false;
+  await page.route('**/api/v1/locations', (route) => {
+    if (route.request().method() === 'POST') {
+      saved = true;
+      expect(route.request().postDataJSON()).toMatchObject({
+        label: 'Synthetic home', latitude: 0, longitude: -180, timezone: 'UTC',
+      });
+      return route.fulfill({ status: 201, json: { location: { ...home, latitude: 0, longitude: -180 } } });
+    }
+    return route.fulfill({ json: { locations: saved ? [home] : [] } });
+  });
+
+  await page.goto('/locations');
+  await page.getByRole('button', { name: 'Use my location' }).click();
+  await expect(page.getByRole('alert')).toContainText('permission was denied');
+  await page.getByLabel('Location name').fill(home.label);
+  await page.getByLabel('Latitude').fill('0');
+  await page.getByLabel('Longitude').fill('-180');
+  await page.getByLabel('Time zone').fill('UTC');
+  await page.getByRole('button', { name: 'Review location' }).click();
+  expect(saved).toBe(false);
+  await expect(page.getByRole('heading', { name: 'Confirm location' })).toBeVisible();
+  await page.getByRole('button', { name: 'Save location' }).click();
+  await expect(page.getByRole('heading', { name: home.label })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
+});
+
+test('independent forecasts distinguish stale model estimates from missing AQI values', async ({ page }) => {
+  await page.route('**/api/v1/locations', (route) => route.fulfill({ json: { locations: [home] } }));
+  await page.route('**/api/v1/devices/test-device/preview', (route) => route.fulfill({ json: {
+    device: { ...device, lastSeenAt: '2026-01-01T01:00:00Z' },
+    assignment: { location: home, source: 'manual', locationId: home.id, updatedAt: '2026-01-01T00:00:00Z', revision: 1 },
+    preview: {
+      weather: { data: { current: { temperature: 0, skycon: 'SNOW', timestamp: 1767225600 } }, freshness: 'stale', fetchedAt: 1767225900 },
+      airQuality: { data: { current: { value: null, timestamp: 1767225600 } }, freshness: 'fresh', fetchedAt: 1767225900 },
+    },
+  } }));
+
+  await page.goto('/devices/test-device');
+  const weather = page.getByRole('region', { name: 'Weather preview' });
+  await expect(weather).toContainText('0 °C');
+  await expect(weather).toContainText('Stale');
+  await expect(weather).toContainText('Model forecast');
+  await expect(weather).toContainText('Valid');
+  await expect(weather).toContainText('Fetched');
+  const air = page.getByRole('region', { name: 'Air quality preview' });
+  await expect(air).toContainText('US AQI');
+  await expect(air).toContainText('Unavailable');
+  await expect(air.getByRole('link', { name: 'CAMS' })).toBeVisible();
+  await expect(page.getByText('Check on the CGS2 directly')).toBeVisible();
+});
+
+test('Japanese preference persists while the public navigation remains usable in landscape', async ({ page }) => {
+  await page.setViewportSize({ width: 667, height: 375 });
+  await page.goto('/');
+  await page.getByRole('button', { name: '日本語' }).click();
+  await expect(page.locator('html')).toHaveAttribute('lang', 'ja');
+  await page.getByRole('link', { name: '導入ガイドを読む' }).click();
+  await expect(page.getByRole('heading', { level: 1, name: '導入ガイド' })).toBeVisible();
+  await page.reload();
+  await expect(page.locator('html')).toHaveAttribute('lang', 'ja');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(667);
+});
+
+test('the same-origin proxy rejects paths and methods outside its allowlist', async ({ request }) => {
+  const outside = await request.get('/api/v2/devices');
+  expect(outside.status()).toBe(404);
+  const wrongMethod = await request.head('/api/v1/locations/search');
+  expect(wrongMethod.status()).toBe(405);
+  expect(wrongMethod.headers().allow).toBe('GET');
+  expect(wrongMethod.headers()['cache-control']).toBe('no-store');
+});

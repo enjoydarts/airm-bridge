@@ -30,4 +30,20 @@ docker run --rm --network none --platform linux/arm64 airm-bridge-fixtures:local
 
 This test covers delivery and parsing. Rendering, rejection of invalid TLS by the stock application's network path, and device rollback require the approved device-validation phase.
 
+## Standalone staging TLS probe
+
+`airm-staging-tls` takes one origin in the form `https://airm-bridge-device-staging.<subdomain>.workers.dev`. Run it as a standalone binary with the platform's existing trust store. It sends one anonymous `GET /daily/locate` with peer and hostname verification, TLS 1.2 or later, and an eight-second deadline. The request bypasses proxies and disables redirect following and credential reuse. [Qt request controls](https://doc.qt.io/archives/qt-5.15/qnetworkrequest.html) · [Qt TLS configuration](https://doc.qt.io/qt-6/qsslconfiguration.html)
+
+The lab image builds the probe alongside the lab client. Audit it and test a stalled handshake in an isolated container. The host entry belongs to the container and sends the synthetic origin to the loopback fixture.
+
+```sh
+docker run --rm --network none --platform linux/arm64 airm-bridge-lab:local \
+  python3 scripts/verify-abi.py airm-staging-tls
+docker run --rm --network none --platform linux/arm64 \
+  --add-host airm-bridge-device-staging.fixture.workers.dev:127.0.0.1 \
+  airm-bridge-lab:local python3 scripts/test-lab.py --staging-tls-stall
+```
+
+The probe exits zero only after verifying TLS and receiving HTTP 503 with the disabled-route response. Its success line is `result=ok security=verified category=disabled status=503`. Other results use the same fields and a nonzero exit code. A standalone staging result verifies the platform's Qt HTTPS path. The stock application's HTTPS behavior requires its own verification.
+
 The CGS2 loader, vendor Qt build, stock process lifetime, and device HTTPS trust store are separate verification gates. Device work requires approval and a recovery plan that preserves the stock binary and watchdog. The laboratory has no device installer or startup integration. [Linux dynamic loader](https://man7.org/linux/man-pages/man8/ld.so.8.html) · [Qt network manager](https://doc.qt.io/archives/qt-5.15/qnetworkaccessmanager.html)

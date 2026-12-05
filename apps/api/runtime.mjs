@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Miniflare } from 'miniflare';
+import { Miniflare } from 'fixture-miniflare';
 
 const defaultFixtureDir = fileURLToPath(new URL('../../fixtures/synthetic/', import.meta.url));
 const fileNames = {

@@ -4,6 +4,10 @@ node_modules/
 dist/
 build-output/
 .wrangler/
+.cloudflare/
+.svelte-kit/
+playwright-report/
+test-results/
 .env
 .env.*
 .dev.vars

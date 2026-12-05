@@ -6,8 +6,10 @@ import datetime
 import http.server
 import os
 import pathlib
+import socket
 import ssl
 import subprocess
+import sys
 import tempfile
 import threading
 
@@ -154,6 +156,28 @@ def check_observation(preload, opted_in=True):
     print("Exact weather path observation preload={} opted-in={}: pass".format(preload, opted_in))
 
 
+def check_staging_tls_stall():
+    host = "airm-bridge-device-staging.fixture.workers.dev"
+    addresses = {entry[4][0] for entry in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)}
+    if addresses != {"127.0.0.1"}:
+        raise RuntimeError("The synthetic staging host must resolve only to loopback")
+    env = dict(os.environ)
+    env.pop("LD_PRELOAD", None)
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 443))
+        listener.listen(1)
+        result = subprocess.run(
+            ["./airm-staging-tls", "https://" + host], env=env, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, universal_newlines=True, timeout=12, check=False,
+        )
+        listener.settimeout(1)
+        listener.accept()[0].close()
+    if (result.returncode != 1 or result.stderr
+            or result.stdout != "result=error security=unverified category=timeout status=0\n"):
+        raise RuntimeError("A stalled handshake must time out without being reported as verified")
+    print("Stalled TLS handshake remains unverified")
+
+
 def main():
     check_observation(False)
     check_observation(True)
@@ -171,4 +195,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:] == ["--staging-tls-stall"]:
+        check_staging_tls_stall()
+    else:
+        main()

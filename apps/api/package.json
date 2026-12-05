@@ -3,8 +3,17 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "scripts": {
+    "cloudflare:build": "cf build",
+    "cloudflare:check": "cf deploy --dry-run --no-provision"
+  },
   "dependencies": {
     "@airm-bridge/contracts": "0.1.0",
     "@airm-bridge/providers": "0.1.0"
+  },
+  "devDependencies": {
+    "@cloudflare/vite-plugin": "2.0.0-rc.9",
+    "fixture-miniflare": "npm:miniflare@4.20260730.0",
+    "vite": "8.4.1"
   }
 }

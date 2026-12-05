@@ -1,0 +1,62 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { cloudflareTarget } from '../deployment/cloudflare-target.ts';
+
+const staging = {
+  AIRMBRIDGE_STAGING_D1_ID: '11111111-1111-4111-8111-111111111111',
+  AIRMBRIDGE_STAGING_KV_ID: '1'.repeat(32),
+  AIRMBRIDGE_STAGING_WEB_ORIGIN: 'https://airm-bridge-web-staging.example.workers.dev',
+  AIRMBRIDGE_STAGING_DEVICE_ORIGIN: 'https://airm-bridge-device-staging.example.workers.dev',
+  AIRMBRIDGE_STAGING_RATE_NAMESPACE: '1234501',
+};
+const production = {
+  AIRMBRIDGE_PRODUCTION_D1_ID: '22222222-2222-4222-8222-222222222222',
+  AIRMBRIDGE_PRODUCTION_KV_ID: '2'.repeat(32),
+  AIRMBRIDGE_PRODUCTION_RATE_NAMESPACE: '1234503',
+};
+
+test('local target is safe to evaluate without Cloudflare settings', () => {
+  const target = cloudflareTarget(undefined, {});
+  assert.equal(target.stage, 'local');
+  assert.equal(target.role, 'web');
+  assert.equal(target.webService, 'airm-bridge-management-local');
+  assert.deepEqual(target.domains, []);
+  assert.equal(target.liveDevice, 'false');
+  assert.equal(target.openMeteo, 'false');
+});
+
+test('staging uses workers.dev origins and pinned non-production resources', () => {
+  const target = cloudflareTarget('staging-device', staging);
+  assert.equal(target.origin, staging.AIRMBRIDGE_STAGING_DEVICE_ORIGIN);
+  assert.equal(target.d1Id, staging.AIRMBRIDGE_STAGING_D1_ID);
+  assert.equal(target.kvId, staging.AIRMBRIDGE_STAGING_KV_ID);
+  assert.equal(target.workerName, 'airm-bridge-device-staging');
+  assert.deepEqual(target.domains, []);
+  assert.equal(target.workersDev, true);
+  assert.throws(() => cloudflareTarget('staging-device', {
+    ...staging, AIRMBRIDGE_STAGING_DEVICE_ORIGIN: 'https://api.airm-bridge.com',
+  }), /workers.dev/);
+  assert.throws(() => cloudflareTarget('staging-device', {
+    ...staging, AIRMBRIDGE_STAGING_DEVICE_ORIGIN: staging.AIRMBRIDGE_STAGING_WEB_ORIGIN,
+  }), /matches the selected staging Worker/);
+});
+
+test('production domains and live device forecasts require separate explicit flags', () => {
+  const disabled = cloudflareTarget('production-device', production);
+  assert.equal(disabled.origin, 'https://api.airm-bridge.com');
+  assert.equal(disabled.workersDev, false);
+  assert.deepEqual(disabled.domains, []);
+  const enabled = cloudflareTarget('production-device', {
+    ...staging, ...production,
+    AIRMBRIDGE_ATTACH_DOMAINS: 'true',
+    AIRMBRIDGE_OPEN_METEO_PRODUCTION: 'true',
+    AIRMBRIDGE_DEVICE_LIVE_PRODUCTION: 'true',
+  });
+  assert.deepEqual(enabled.domains, ['api.airm-bridge.com']);
+  assert.equal(enabled.openMeteo, 'true');
+  assert.equal(enabled.liveDevice, 'true');
+  assert.notEqual(enabled.d1Id, staging.AIRMBRIDGE_STAGING_D1_ID);
+  assert.throws(() => cloudflareTarget('production-device', {
+    ...staging, ...production, AIRMBRIDGE_PRODUCTION_D1_ID: staging.AIRMBRIDGE_STAGING_D1_ID,
+  }), /separate D1/);
+});

@@ -123,6 +123,26 @@ test('record and credential lifecycle uses the session owner', async () => {
   assert.ok(calls.some(([method, owner]) => method === 'ensure' && owner === 'owner-a'));
 });
 
+test('bodyless mutations accept a transport-created empty stream and reject streamed bytes', async () => {
+  let revocations = 0;
+  const handler = createManagementHandler({
+    store: { revokeDevice: async () => { revocations += 1; return true; } },
+    sessionOwner: async () => 'owner-a',
+  });
+  const revoke = (chunks) => handler(new Request(origin + devicePath, {
+    method: 'DELETE', headers: { Origin: origin }, duplex: 'half',
+    body: new ReadableStream({
+      start(controller) {
+        for (const chunk of chunks) controller.enqueue(chunk);
+        controller.close();
+      },
+    }),
+  }));
+  await noContent(await revoke([new Uint8Array(0)]));
+  await json(await revoke([new Uint8Array(0), new Uint8Array([32])]), 400, { error: 'invalid_request' });
+  assert.equal(revocations, 1);
+});
+
 test('location mutations validate fields and preserve independent patch values', async () => {
   const request = setup({
     listLocations: async () => [location],

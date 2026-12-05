@@ -1,10 +1,8 @@
 # AirM-Bridge
 
-**Your air monitor. Your location. Your data.**
-
 AirM-Bridge is an unofficial, early-stage weather and air-quality project for the Qingping Air Monitor 2 (CGS2). The initial device candidate is firmware `4.5.6_0175`. The project domain is `airm-bridge.com` and the planned device API origin is `https://api.airm-bridge.com`.
 
-The repository provides a local fixture API, typed compatibility contracts, and a standalone Qt laboratory. Device and production deployment work require separate approval.
+The repository provides a local fixture API, an Open-Meteo adapter, a SvelteKit management console, and an ARM64 Qt lab. Development and deployment gates are listed in the [roadmap](ROADMAP.md).
 
 ## Development
 
@@ -14,6 +12,8 @@ Use Node.js 24 LTS (Node.js 26 is also supported), npm, and Docker with Linux AR
 npm ci
 npm run typecheck
 npm test
+npm run check -w apps/web
+npm run test:web-worker
 ```
 
 Start the fixture Worker with a freshly generated local credential.
@@ -34,14 +34,15 @@ docker run --rm --network none --platform linux/arm64 airm-bridge-lab:local
 
 | Directory | Responsibility |
 | --- | --- |
-| `apps/api` | Fixture Worker and Miniflare runner |
-| `apps/web` | Planned web administration application |
+| `apps/api` | Fixture, device and management Workers, local runner, and D1 migrations |
+| `apps/web` | SvelteKit management console and same-origin API proxy |
 | `packages/contracts` | TypeScript types and runtime schemas |
-| `packages/providers` | Fixed data provider for the fixture Worker |
+| `packages/providers` | Synthetic and Open-Meteo data providers |
 | `fixtures/synthetic` | Public, invented contract data |
 | `device/build`, `device/hook`, `device/scripts` | ARM64 build, independent Qt client and observation probe, and verification scripts |
-| `tests` | Worker contract tests |
+| `device/one-shot`, `device/sensors` | Isolated startup and sensor format experiments |
+| `tests` | Contract, storage, and integration tests |
 
-See the [fixture API](docs/API.md), [ARM64 Qt lab](docs/DEVICE_LAB.md), [design decisions](docs/ADR-0001.md), and [roadmap](ROADMAP.md).
+[Fixture API](docs/API.md) · [Management API](docs/MANAGEMENT.md) · [Deployment](docs/DEPLOYMENT.md) · [ARM64 Qt lab](docs/DEVICE_LAB.md) · [Release staging](docs/RELEASE.md) · [Sensor export](docs/SENSORS.md)
 
 AirM-Bridge source and synthetic fixtures are available under the [MIT license](LICENSE). Third-party tools and libraries carry their own licenses.

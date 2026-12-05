@@ -1,0 +1,39 @@
+# Cloudflare deployment
+
+| Target | Public web | Management service | Device API |
+| --- | --- | --- | --- |
+| Local | `airm-bridge-web-local` | `airm-bridge-management-local` | `airm-bridge-device-local` |
+| Staging | `airm-bridge-web-staging` on `workers.dev` | `airm-bridge-management-staging` | `airm-bridge-device-staging` on `workers.dev` |
+| Production | `airm-bridge.com` | `airm-bridge-management-production` | `api.airm-bridge.com` |
+
+The SvelteKit Worker forwards only allowlisted operations through its `MANAGEMENT_API` service binding. The management service and device API share data within their selected environment. Staging and production each use their own D1 database, KV namespace, rate limits, owner identity and administrator credentials. KV stores projected forecast data. D1 holds owner, device and location state.
+
+## Local verification
+
+```sh
+npm run test:web-worker
+npm run cloudflare:check -w apps/api -- --mode local-web
+npm run cloudflare:check -w apps/api -- --mode local-device
+CLOUDFLARE_ENV=staging npm run build -w apps/web
+npm run cloudflare:check -w apps/web
+```
+
+The first command starts both built Workers under local workerd with an in-memory D1 database and tests login, a secure cookie, and an authenticated write. The checks build and validate the upload packages without uploading. Vite selects the SvelteKit environment at build time, and its adapter supplies the generated Wrangler configuration.
+
+## Staging setup
+
+1. Identify the Cloudflare account and its active `workers.dev` subdomain. Provision a staging D1 database and provider KV namespace. Supply their identifiers through `AIRMBRIDGE_STAGING_D1_ID` and `AIRMBRIDGE_STAGING_KV_ID`. Set `AIRMBRIDGE_STAGING_RATE_NAMESPACE` to a unique positive namespace number. The device Worker uses the next number. Keep those numbers clear of production values.
+2. Set `AIRMBRIDGE_STAGING_WEB_ORIGIN` to `https://airm-bridge-web-staging.<subdomain>.workers.dev` and `AIRMBRIDGE_STAGING_DEVICE_ORIGIN` to `https://airm-bridge-device-staging.<subdomain>.workers.dev`.
+3. Apply the SQL in `apps/api/storage/migrations/` to the staging database through the D1 migration workflow. Set `ADMIN_OWNER_ID`, `ADMIN_LOGIN_SHA256`, and `ADMIN_SESSION_KEY_HEX` as management Worker secrets. Create separate random 32-byte hex values for the administrator login and signing key. `ADMIN_LOGIN_SHA256` is the lowercase SHA-256 hex digest of the printable login token. Keep the login token and signing key in a private secret store.
+4. Build and verify the `staging-web` management target and `staging-device` API target with `npm run cloudflare:check -w apps/api -- --mode <target>`. Use `cf deploy --no-provision --mode <target>` from `apps/api` after verifying the target and bindings. For the management service, pass `--secrets-file` with a protected secrets file when establishing the first deployment.
+5. Build the site with `CLOUDFLARE_ENV=staging npm run build -w apps/web` and deploy its generated output from `apps/web` with `npm exec -- wrangler deploy`. The browser should reach `/api/v1/health` through the site and receive HTTP 401 on `/api/v1/devices` without a session. Verify HTTPS, the no-store header and an authenticated device registration. Use synthetic data when testing staging.
+
+Both live flags default to `false`. `AIRMBRIDGE_OPEN_METEO_STAGING` enables external forecasts and administrator lookup. `AIRMBRIDGE_DEVICE_LIVE_STAGING` also requires the provider flag and enables the device compatibility API. Confirm data terms and attribution before enabling the provider. [Open-Meteo terms](https://open-meteo.com/en/terms) · [Provider behavior](PROVIDER.md)
+
+## Production gate
+
+Use `production-web` and `production-device` for the API Workers, with separately provisioned production resources. API custom domain attachment also requires `AIRMBRIDGE_ATTACH_DOMAINS=true`. The `CLOUDFLARE_ENV=production` site build includes the web custom domain. Obtain individual approval for external custom domain or DNS changes and production deployment. The production provider and device flags use the `PRODUCTION` suffix.
+
+Verify server certificates with the device's stock trust store and Qt on the approved hardware. Check a valid certificate, rejection of an invalid certificate, fixture rendering, and recovery before enabling live device use. Build validation and localhost workerd tests cover the deployment package and local behavior.
+
+[Cloudflare CLI projects](https://developers.cloudflare.com/cf/projects/) · [SvelteKit on Cloudflare](https://developers.cloudflare.com/workers/framework-guides/web-apps/sveltekit/) · [Vite environment selection](https://developers.cloudflare.com/workers/vite-plugin/reference/cloudflare-environments/)

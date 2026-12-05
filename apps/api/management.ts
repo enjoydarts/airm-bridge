@@ -88,8 +88,24 @@ function checkContentLength(request: Request): number {
   return length;
 }
 
-function requireNoBody(request: Request): void {
-  if (checkContentLength(request) > 0 || request.body !== null) throw new RequestError('invalid_request');
+async function requireNoBody(request: Request): Promise<void> {
+  if (checkContentLength(request) > 0) throw new RequestError('invalid_request');
+  if (!request.body) return;
+
+  // A service binding can represent a bodyless request as an empty stream.
+  const reader = request.body.getReader();
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return;
+      if (value.byteLength !== 0) throw new RequestError('invalid_request');
+    }
+  } catch {
+    void reader.cancel().catch(() => {});
+    throw new RequestError('invalid_request');
+  } finally {
+    reader.releaseLock();
+  }
 }
 
 async function readObject(request: Request): Promise<JsonObject> {
@@ -247,7 +263,7 @@ export function createManagementHandler({ store, sessionOwner, preview, searchPl
         }
         case 'device': {
           if (method === 'DELETE') {
-            requireNoBody(request);
+            await requireNoBody(request);
             return await store.revokeDevice(ownerId, id) ? noContent() : fail('not_found');
           }
           const data = await readObject(request);
@@ -256,12 +272,12 @@ export function createManagementHandler({ store, sessionOwner, preview, searchPl
           return device ? json({ device }) : fail('not_found');
         }
         case 'rotate': {
-          requireNoBody(request);
+          await requireNoBody(request);
           const rotated = await store.rotateDeviceToken(ownerId, id);
           return rotated ? json(rotated) : fail('not_found');
         }
         case 'syncToken': {
-          requireNoBody(request);
+          await requireNoBody(request);
           if (method === 'DELETE') return await store.revokeSyncToken(ownerId, id) ? noContent() : fail('not_found');
           const rotated = await store.rotateSyncToken(ownerId, id);
           return rotated ? json(rotated) : fail('not_found');
@@ -275,7 +291,7 @@ export function createManagementHandler({ store, sessionOwner, preview, searchPl
         }
         case 'location': {
           if (method === 'DELETE') {
-            requireNoBody(request);
+            await requireNoBody(request);
             const result = await store.deleteLocation(ownerId, id);
             return result === 'deleted' ? noContent() : fail(result);
           }

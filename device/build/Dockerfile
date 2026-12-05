@@ -31,16 +31,17 @@ WORKDIR /lab
 COPY device/hook/ ./
 COPY device/scripts/ ./scripts/
 RUN make -j"$BUILD_JOBS"
-CMD ["/bin/sh", "-ec", "python3 scripts/verify-abi.py airm-lab libairm-observe.so && python3 scripts/test-loader-bindings.py && python3 scripts/test-lab.py"]
+CMD ["/bin/sh", "-ec", "python3 scripts/verify-abi.py airm-lab libairm-observe.so airm-staging-tls && python3 scripts/test-loader-bindings.py && python3 scripts/test-lab.py"]
 
 FROM node:24-bookworm@sha256:ea359ad08a3cc17632a4d77b1b77a48f20650100a131464395a4a2c5be04a300 AS fixture-integration
 WORKDIR /worker
 COPY package.json package-lock.json ./
 COPY apps/api/package.json apps/api/package.json
+COPY apps/web/package.json apps/web/package.json
 COPY packages/contracts/package.json packages/contracts/package.json
 COPY packages/providers/package.json packages/providers/package.json
 RUN npm ci --no-audit --no-fund
-COPY apps/api/ apps/api/
+COPY apps/api/worker.ts apps/api/runtime.mjs apps/api/
 COPY packages/ packages/
 COPY fixtures/synthetic/ fixtures/synthetic/
 COPY tests/qt-worker.mjs tests/qt-worker.mjs

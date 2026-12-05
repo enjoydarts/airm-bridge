@@ -1,0 +1,24 @@
+{
+  "name": "@airm-bridge/web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "imports": { "#lib/*": "./src/lib/*" },
+  "scripts": {
+    "dev": "vite dev --host 127.0.0.1",
+    "build": "vite build",
+    "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
+    "test:browser": "playwright test --config tests/playwright.config.ts",
+    "cloudflare:check": "wrangler deploy --dry-run"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.2",
+    "@sveltejs/adapter-cloudflare": "9.0.1",
+    "@sveltejs/kit": "3.5.0",
+    "@sveltejs/vite-plugin-svelte": "7.3.3",
+    "svelte": "5.60.2",
+    "svelte-check": "4.7.9",
+    "vite": "8.4.1",
+    "wrangler": "4.171.0"
+  }
+}

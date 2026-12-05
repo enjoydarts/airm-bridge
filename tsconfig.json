@@ -6,11 +6,12 @@
     "lib": ["ES2022", "DOM", "DOM.Iterable"],
     "types": ["node"],
     "strict": true,
+    "skipLibCheck": true,
     "noUncheckedIndexedAccess": true,
     "exactOptionalPropertyTypes": true,
     "verbatimModuleSyntax": true,
     "allowImportingTsExtensions": true,
     "noEmit": true
   },
-  "include": ["apps/api/**/*.ts", "packages/**/*.ts"]
+  "include": ["apps/api/**/*.ts", "packages/**/*.ts", "deployment/**/*.ts"]
 }

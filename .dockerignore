@@ -10,6 +10,7 @@
 !apps/api/*.mjs
 !apps/api/*.ts
 !apps/api/package.json
+!apps/web/package.json
 !packages/
 !packages/*/
 !packages/*/index.ts
@@ -17,3 +18,9 @@
 !fixtures/synthetic/
 !fixtures/synthetic/*.json
 !tests/qt-worker.mjs
+**/node_modules/
+**/.cloudflare/
+**/.wrangler/
+**/.svelte-kit/
+**/.dev.vars*
+**/.env*
