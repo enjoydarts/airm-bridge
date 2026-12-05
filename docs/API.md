@@ -28,3 +28,5 @@ The following `{code, desc}` errors define local behavior. Device handling of th
 The allowlist matches the canonical path exposed by the Fetch runtime. URL parsers may resolve dot segments before the Worker sees the path.
 
 The fixture provider keeps the supplied timestamps and values verbatim, including historical discrepancies between local display time and epoch. Counts and values describe the supplied data. China-style `metric=aqi` remains outside the supported metric set. The local Worker has no upstream provider, user-owned data store, or deployment configuration.
+
+To exercise display behavior near the current date, use `AIRMBRIDGE_FIXTURE_AT=now npm run dev` with the public synthetic set. An ISO 8601 timestamp with an explicit offset also works for repeatable tests. The runner adjusts the current and hourly response to the selected UTC hour and the daily response to UTC midnight. It takes a single snapshot at startup and preserves the synthetic values and forecast lengths. Run regular contract tests with the original fixture timestamps.
