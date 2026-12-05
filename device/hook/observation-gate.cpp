@@ -9,6 +9,8 @@
 #include <sys/vfs.h>
 #include <time.h>
 #include <unistd.h>
+#include <cstdlib>
+#include <cstring>
 #include <memory>
 #include <mutex>
 #include <utility>
@@ -34,6 +36,15 @@ static_assert(sizeof(expectedDigest) == 65, "Use a 64-character stock SHA-256");
 constexpr int fileFlags = O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW;
 constexpr quint64 maximumWindowMs = 30000;
 constexpr int maximumEvents = 64;
+
+__attribute__((constructor)) void keepPreloadInThisProcess()
+{
+    const char *preload = std::getenv("LD_PRELOAD");
+    const char scopedPreload[] = AIRM_OBSERVE_DIRECTORY "/libairm-device-observe.so";
+    if (preload && std::strcmp(preload, scopedPreload) == 0) {
+        unsetenv("LD_PRELOAD");
+    }
+}
 
 class Fd {
 public:

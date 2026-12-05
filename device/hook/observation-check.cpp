@@ -96,6 +96,12 @@ int main(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
     if (!checkPathObservation()) return 1;
+    if (app.arguments().value(1) == "--check-observation-environment") {
+        if (qgetenv("LD_PRELOAD") != qgetenv("AIRM_LAB_EXPECT_PRELOAD")) {
+            std::fputs("Unexpected inherited preload value\n", stderr);
+            return 1;
+        }
+    }
     if (app.arguments().value(1) == "--check-observation-revocation") {
         for (;;) {
             std::fflush(stdout);

@@ -82,4 +82,4 @@ pid <approved process ID>
 expires_ms <absolute milliseconds on CLOCK_BOOTTIME>
 ```
 
-The synthetic lab checks exact request delegation, refusals for mismatched identity and lease, log isolation, revocation, and expiry. The device build does not arrange a process restart or install the library. Verify the real launch and recovery during the approved device trial.
+When the device observer starts with its dedicated library as the sole `LD_PRELOAD` value, it clears that value from the process environment. Child processes started by the application therefore do not inherit the observer. The synthetic lab checks this behavior along with exact request delegation, identity and permit checks, log isolation, revocation, and expiry. The device build does not arrange a process restart or install the library. Verify the real launch and recovery during the approved device trial.

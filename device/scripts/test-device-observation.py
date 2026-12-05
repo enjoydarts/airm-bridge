@@ -85,6 +85,15 @@ def check():
         executable, firmware, library = compile_observer(work, permit_dir)
         permit = permit_dir / "permit"
         log = permit_dir / "events"
+        scoped_library = permit_dir / library.name
+        scoped_library.symlink_to(library)
+        for preload, expected in ((scoped_library, ""), (library, str(library))):
+            result = subprocess.run([str(executable), "--check-observation-environment"],
+                                    env={**os.environ, "LD_PRELOAD": str(preload),
+                                         "AIRM_LAB_EXPECT_PRELOAD": expected},
+                                    stdout=subprocess.PIPE, timeout=6)
+            assert result.returncode == 0 and result.stdout == DELEGATED
+
         for kwargs, expected in [({}, 5), ({"model": "CGS1"}, 0), ({"seconds": -1}, 0),
                                   ({"seconds": 90}, 0), ({"for_other_pid": True}, 0)]:
             log.write_bytes(b"")
