@@ -1,0 +1,21 @@
+# Management API
+
+The management handler runs on the web origin. It uses a server-side session verifier to determine the owner. D1 stores device and location records and the latest assigned location. Mutations from the browser require a matching Origin header. JSON request bodies are limited to 8 KiB. Responses use `Cache-Control: no-store`.
+
+| Method and resource | Purpose |
+| --- | --- |
+| `GET /api/v1/health` | Service status |
+| `GET, POST /api/v1/devices` | List owned devices or create an independently authenticated device |
+| `PATCH, DELETE /api/v1/devices/:id` | Rename or revoke an owned device |
+| `POST /api/v1/devices/:id/rotate-token` | Rotate the device credential |
+| `POST, DELETE /api/v1/devices/:id/sync-token` | Issue, rotate, or revoke the write-only location sync credential |
+| `GET /api/v1/devices/:id/preview` | Read an owned device, its assignment, and the available provider preview |
+| `PUT /api/v1/devices/:id/location` | Assign an owned saved location using the expected revision |
+| `PUT /api/v1/devices/:id/location-sync` | Submit a recent observation using a separate sync bearer credential |
+| `GET, POST /api/v1/locations` | List or save locations |
+| `PATCH, DELETE /api/v1/locations/:id` | Update or delete an owned location |
+| `GET /api/v1/locations/search?name=…` | Search forward geocoding results when enabled |
+
+Device and sync credentials are issued in the corresponding create or rotate response. D1 stores credential hashes. An unassigned device has revision zero. Writes against an outdated revision return HTTP 409 with the current revision. A failed provider lookup leaves the owned assignment readable with an unavailable preview status.
+
+The sync endpoint accepts a label, latitude, longitude, IANA timezone, observed UTC time, and expected revision. A successful response contains the outcome and revision. The store accepts observations from the preceding 24 hours through five minutes in the future. Repeated identical observations are idempotent.
