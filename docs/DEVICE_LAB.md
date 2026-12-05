@@ -18,4 +18,15 @@ The lab verifies the following.
 - The observer resolves the Qt 5 GET symbol with the Linux loader and delegates with the same request and manager. Only the marker exported by the standalone client enables an observation line. The observer examines no request contents and changes no request.
 - The audit uses `readelf` headers, dynamic dependencies and version needs, and the container loader's `--list`. The test container receives no host mounts and runs without external network access.
 
+## Fixture Worker integration
+
+The integration target runs Miniflare and the ARM64 Qt lab client together on a loopback HTTPS connection. An ephemeral CA signs a certificate for the loopback IP. The Qt client parses all seven public fixture responses and compares their complete JSON contents, content type, and cache control. The search scenario uses a fixture with one matching city. The test runs with and without the observer and checks the observation count. The Qt binaries still come from the Ubuntu 18.04 build. The integration image uses Node.js 24 on Debian Bookworm to host workerd.
+
+```sh
+docker build --platform linux/arm64 --target fixture-integration -f device/build/Dockerfile -t airm-bridge-fixtures:local .
+docker run --rm --network none --platform linux/arm64 airm-bridge-fixtures:local
+```
+
+This test covers delivery and parsing. Rendering, rejection of invalid TLS by the stock application's network path, and device rollback require the approved device-validation phase.
+
 The CGS2 loader, vendor Qt build, stock process lifetime, and device HTTPS trust store are separate verification gates. Device work requires approval and a recovery plan that preserves the stock binary and watchdog. The laboratory has no device installer or startup integration. [Linux dynamic loader](https://man7.org/linux/man-pages/man8/ld.so.8.html) · [Qt network manager](https://doc.qt.io/archives/qt-5.15/qnetworkaccessmanager.html)

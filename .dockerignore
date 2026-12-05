@@ -4,3 +4,16 @@
 !device/hook/**
 !device/scripts/
 !device/scripts/**
+!package.json
+!package-lock.json
+!apps/api/
+!apps/api/*.mjs
+!apps/api/*.ts
+!apps/api/package.json
+!packages/
+!packages/*/
+!packages/*/index.ts
+!packages/*/package.json
+!fixtures/synthetic/
+!fixtures/synthetic/*.json
+!tests/qt-worker.mjs

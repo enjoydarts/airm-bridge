@@ -1,10 +1,16 @@
 #include "routing.h"
 
 #include <QCoreApplication>
+#include <QDir>
 #include <QEventLoop>
+#include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QNetworkAccessManager>
 #include <QNetworkProxy>
 #include <QNetworkReply>
+#include <QScopedPointer>
 #include <QSslConfiguration>
 #include <QSslKey>
 #include <QTimer>
@@ -19,6 +25,16 @@ bool require(bool result, const char *message)
 {
     if (!result) std::fprintf(stderr, "%s\n", message);
     return result;
+}
+
+bool waitForReply(QNetworkReply *reply)
+{
+    if (reply->isFinished()) return true;
+    QEventLoop loop;
+    QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+    QTimer::singleShot(5000, &loop, &QEventLoop::quit);
+    loop.exec();
+    return reply->isFinished();
 }
 
 const QByteArray token(64, 'a');
@@ -87,13 +103,74 @@ bool routingChecks(const QUrl &origin)
         "Method, origin, fixture credential or query encoding check failed");
 }
 
+QJsonDocument readFixture(const QDir &directory, const char *name)
+{
+    QFile file(directory.filePath(QString::fromLatin1(name)));
+    if (!file.open(QIODevice::ReadOnly)) return {};
+    return QJsonDocument::fromJson(file.readAll());
+}
+
+bool verifyFixtures(const QUrl &origin, const QDir &directory)
+{
+    const auto location = readFixture(directory, "locate.json");
+    const auto search = readFixture(directory, "search-city.json");
+    const auto cityId = location.object().value("data").toObject().value("city_id").toString();
+    const auto searchCities = search.object().value("data").toObject().value("device").toArray();
+    if (!require(searchCities.size() == 1, "The integration search fixture must contain one city"))
+        return false;
+    const auto searchName = searchCities.at(0).toObject().value("name_en").toString();
+    if (!require(!cityId.isEmpty() && !searchName.isEmpty(), "Missing fixture city ID or search name"))
+        return false;
+
+    const auto city = "city_id=" + QUrl::toPercentEncoding(cityId);
+    const auto name = "name=" + QUrl::toPercentEncoding(searchName);
+    const struct {
+        const char *file;
+        const char *path;
+        QByteArray query;
+    } cases[] = {
+        {"locate.json", "/daily/locate", {}},
+        {"search-city.json", "/daily/searchCity", name},
+        {"weather-now.json", "/daily/weatherNow", city},
+        {"hourly-weather.json", "/daily/hourlyForecasts", city + "&metric=weather"},
+        {"daily-weather.json", "/daily/dailyForecasts", city + "&metric=weather"},
+        {"hourly-aqi-us.json", "/daily/hourlyForecasts", city + "&metric=aqi_us"},
+        {"daily-aqi-us.json", "/daily/dailyForecasts", city + "&metric=aqi_us"},
+    };
+
+    QNetworkAccessManager manager;
+    manager.setProxy(QNetworkProxy::NoProxy);
+    for (const auto &test : cases) {
+        const auto expected = readFixture(directory, test.file);
+        QUrl source("https://qing.cleargrass.com");
+        source.setPath(QString::fromLatin1(test.path));
+        if (!test.query.isEmpty()) source.setQuery(QString::fromLatin1(test.query), QUrl::StrictMode);
+        const auto routed = airm_bridge::makeLabRequest("GET", sample(source), origin, token);
+        if (!require(expected.isObject() && routed.has_value(), test.file)) return false;
+
+        QScopedPointer<QNetworkReply> reply(manager.get(*routed));
+        const bool received = waitForReply(reply.data())
+            && reply->error() == QNetworkReply::NoError
+            && reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() == 200
+            && reply->rawHeader("Content-Type") == "application/json; charset=utf-8"
+            && reply->rawHeader("Cache-Control") == "no-store"
+            && QJsonDocument::fromJson(reply->readAll()) == expected;
+        if (!require(received, test.file)) return false;
+    }
+    std::puts("7 fixture responses matched");
+    return true;
+}
+
 }
 
 int main(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
     const auto args = app.arguments();
-    if (!require(args.size() == 4, "Usage: airm-lab LOOPBACK_HTTPS CA_PEM success|tls-CASE|redirect|passthrough"))
+    const auto expected = args.value(3);
+    const bool isFixtureSuite = expected == "fixture-suite";
+    if (!require(args.size() == (isFixtureSuite ? 5 : 4),
+                 "Usage: airm-lab LOOPBACK_HTTPS CA_PEM success|tls-CASE|redirect|passthrough|fixture-suite [FIXTURES]"))
         return 1;
     const QUrl origin(args.at(1), QUrl::StrictMode);
     const auto ca = QSslCertificate::fromPath(args.at(2));
@@ -104,7 +181,8 @@ int main(int argc, char **argv)
     QSslConfiguration::setDefaultConfiguration(config);
     if (!routingChecks(origin)) return 1;
 
-    const auto expected = args.at(3);
+    if (isFixtureSuite) return verifyFixtures(origin, QDir(args.at(4))) ? 0 : 1;
+
     auto source = sample(QUrl(QStringLiteral("https://qing.cleargrass.com/daily/locate")));
     if (expected == "passthrough") {
         QUrl direct(origin);
@@ -117,18 +195,12 @@ int main(int argc, char **argv)
 
     QNetworkAccessManager manager;
     manager.setProxy(QNetworkProxy::NoProxy);
-    QEventLoop loop;
     const auto reply = manager.get(routed.value_or(source));
     QList<QSslError> tlsErrors;
-    QObject::connect(reply, &QNetworkReply::sslErrors, &loop, [&](const QList<QSslError> &errors) {
+    QObject::connect(reply, &QNetworkReply::sslErrors, &app, [&](const QList<QSslError> &errors) {
         tlsErrors.append(errors);
     });
-    QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
-    if (!reply->isFinished()) {
-        QTimer::singleShot(5000, &loop, &QEventLoop::quit);
-        loop.exec();
-    }
-    if (!require(reply->isFinished(), "Lab request timed out")) return 1;
+    if (!require(waitForReply(reply), "Lab request timed out")) return 1;
 
     const auto status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
     if (expected.startsWith("tls-")) {

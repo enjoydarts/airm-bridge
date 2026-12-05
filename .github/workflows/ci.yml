@@ -31,3 +31,5 @@ jobs:
           persist-credentials: false
       - run: docker build --platform linux/arm64 -f device/build/Dockerfile -t airm-bridge-lab:ci .
       - run: docker run --rm --network none --platform linux/arm64 airm-bridge-lab:ci
+      - run: docker build --platform linux/arm64 --target fixture-integration -f device/build/Dockerfile -t airm-bridge-fixtures:ci .
+      - run: docker run --rm --network none --platform linux/arm64 airm-bridge-fixtures:ci

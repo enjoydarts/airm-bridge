@@ -20,7 +20,7 @@ export async function loadFixtures(directory = process.env.AIRMBRIDGE_FIXTURE_DI
   ])));
 }
 
-export function createLocalWorker({ fixtures, digest, mode = 'local', port = 0 }) {
+export function createLocalWorker({ fixtures, digest, mode = 'local', port = 0, tls }) {
   return new Miniflare({
     modules: true,
     scriptPath: fileURLToPath(new URL('../../dist/worker.mjs', import.meta.url)),
@@ -30,6 +30,8 @@ export function createLocalWorker({ fixtures, digest, mode = 'local', port = 0 }
     outboundService: () => new Response(null, { status: 503 }),
     host: '127.0.0.1',
     port,
+    httpsKeyPath: tls?.httpsKeyPath,
+    httpsCertPath: tls?.httpsCertPath,
     bindings: {
       FIXTURE_MODE: mode,
       DEVICE_TOKEN_SHA256: digest,
