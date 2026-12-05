@@ -25,7 +25,11 @@
 #define AIRM_OBSERVE_FIRMWARE "/oem/etc/os-release"
 #endif
 #ifndef AIRM_OBSERVE_DIRECTORY
+#ifdef AIRM_DEVICE_FIXTURE
+#define AIRM_OBSERVE_DIRECTORY "/tmp/airm-bridge-fixture-display"
+#else
 #define AIRM_OBSERVE_DIRECTORY "/tmp/airm-bridge-observe"
+#endif
 #endif
 
 namespace airm_bridge {
@@ -35,12 +39,25 @@ constexpr char expectedDigest[] = AIRM_DEVICE_STOCK_SHA256;
 static_assert(sizeof(expectedDigest) == 65, "Use a 64-character stock SHA-256");
 constexpr int fileFlags = O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW;
 constexpr quint64 maximumWindowMs = 30000;
+#ifdef AIRM_DEVICE_FIXTURE
+constexpr char permitKind[] = "airm-bridge-fixture-display-v1";
+constexpr char payloadName[] = "fixture";
+constexpr bool requireEmptyPayload = false;
+#else
+constexpr char permitKind[] = "airm-bridge-observe-v1";
+constexpr char payloadName[] = "events";
+constexpr bool requireEmptyPayload = true;
 constexpr int maximumEvents = 64;
+#endif
 
 __attribute__((constructor)) void keepPreloadInThisProcess()
 {
     const char *preload = std::getenv("LD_PRELOAD");
+#ifdef AIRM_DEVICE_FIXTURE
+    const char scopedPreload[] = AIRM_OBSERVE_DIRECTORY "/libairm-device-fixture.so";
+#else
     const char scopedPreload[] = AIRM_OBSERVE_DIRECTORY "/libairm-device-observe.so";
+#endif
     if (preload && std::strcmp(preload, scopedPreload) == 0) {
         unsetenv("LD_PRELOAD");
     }
@@ -59,10 +76,14 @@ private:
 
 struct Session {
     Fd permit;
-    Fd events;
+    Fd payload;
     dev_t filesystem;
     quint64 expires;
+#ifdef AIRM_DEVICE_FIXTURE
+    StagingFixture fixture;
+#else
     int count = 0;
+#endif
 };
 
 quint64 bootMs()
@@ -130,7 +151,7 @@ bool privateFile(const Fd &file, dev_t filesystem, bool mustBeEmpty)
 quint64 permitDeadline(const Fd &permit)
 {
     const auto lines = readBounded(permit, 160).split('\n');
-    if (lines.size() != 5 || lines.at(0) != "airm-bridge-observe-v1" || lines.at(1) != "model CGS2"
+    if (lines.size() != 5 || lines.at(0) != permitKind || lines.at(1) != "model CGS2"
         || lines.at(2) != "pid " + QByteArray::number(getpid()) || !lines.at(4).isEmpty()) return 0;
     const QByteArray prefix("expires_ms ");
     if (!lines.at(3).startsWith(prefix)) return 0;
@@ -152,34 +173,71 @@ std::unique_ptr<Session> openSession()
         || fstatfs(directory.get(), &filesystem) != 0 || filesystem.f_type != TMPFS_MAGIC) return {};
 
     Fd permit(openat(directory.get(), "permit", O_RDONLY | fileFlags));
-    Fd events(openat(directory.get(), "events", O_WRONLY | O_APPEND | fileFlags));
-    if (!privateFile(permit, status.st_dev, false) || !privateFile(events, status.st_dev, true)) return {};
+#ifdef AIRM_DEVICE_FIXTURE
+    Fd payload(openat(directory.get(), payloadName, O_RDONLY | fileFlags));
+#else
+    Fd payload(openat(directory.get(), payloadName, O_WRONLY | O_APPEND | fileFlags));
+#endif
+    if (!privateFile(permit, status.st_dev, false) || !privateFile(payload, status.st_dev, requireEmptyPayload)) return {};
     const auto expires = permitDeadline(permit);
     if (expires == 0 || !firmwareMatches() || !executableMatches()) return {};
-    return std::make_unique<Session>(Session{std::move(permit), std::move(events), status.st_dev, expires});
+#ifdef AIRM_DEVICE_FIXTURE
+    auto fixture = parseStagingFixtureCredential(readBounded(payload, 255));
+    if (!fixture) return {};
+    return std::make_unique<Session>(Session{std::move(permit), std::move(payload), status.st_dev, expires,
+                                             std::move(*fixture)});
+#else
+    return std::make_unique<Session>(Session{std::move(permit), std::move(payload), status.st_dev, expires});
+#endif
+}
+
+std::mutex sessionLock;
+
+std::unique_ptr<Session> &activeSession()
+{
+    static auto session = openSession();
+    const auto now = bootMs();
+    if (session && (now == 0 || now >= session->expires
+        || !privateFile(session->permit, session->filesystem, false)
+        || !privateFile(session->payload, session->filesystem, false))) {
+        session.reset();
+    }
+    return session;
 }
 
 }
 
+#ifdef AIRM_DEVICE_FIXTURE
+std::optional<StagingFixture> deviceFixture()
+{
+    const std::lock_guard<std::mutex> guard(sessionLock);
+    if (const auto &session = activeSession()) return session->fixture;
+    return std::nullopt;
+}
+
+bool deviceFixtureActive()
+{
+    const std::lock_guard<std::mutex> guard(sessionLock);
+    return activeSession() != nullptr;
+}
+#else
 void recordDeviceObservation(const char *path)
 {
-    static std::mutex lock;
-    const std::lock_guard<std::mutex> guard(lock);
-    static auto session = openSession();
+    const std::lock_guard<std::mutex> guard(sessionLock);
+    auto &session = activeSession();
     if (!session) return;
     const auto now = bootMs();
-    if (now == 0 || now >= session->expires || session->count >= maximumEvents
-        || !privateFile(session->permit, session->filesystem, false)
-        || !privateFile(session->events, session->filesystem, false)) {
+    if (now == 0 || now >= session->expires || session->count >= maximumEvents) {
         session.reset();
         return;
     }
     const auto record = "boot_ms=" + QByteArray::number(now) + " path=" + path + '\n';
-    if (write(session->events.get(), record.constData(), size_t(record.size())) == record.size()) {
+    if (write(session->payload.get(), record.constData(), size_t(record.size())) == record.size()) {
         ++session->count;
     } else {
         session.reset();
     }
 }
+#endif
 
 }

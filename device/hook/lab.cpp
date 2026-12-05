@@ -56,6 +56,37 @@ QNetworkRequest sample(const QUrl &url)
     return request;
 }
 
+bool currentWeatherStagingChecks()
+{
+    const QUrl origin(QStringLiteral("https://airm-bridge-fixtures-staging.fixture.workers.dev"));
+    const airm_bridge::StagingFixture staging{origin, token};
+    const auto source = sample(QUrl("https://qing.cleargrass.com:443/daily/weatherNow?city_id=mock-source-city"));
+    const auto routed = airm_bridge::makeStagingCurrentWeatherRequest("GET", source, staging);
+    if (!require(routed && routed->url().host() == origin.host() && routed->url().path() == "/daily/weatherNow"
+            && routed->url().query(QUrl::FullyEncoded) == "city_id=test_bridgeville"
+            && routed->rawHeaderList() == QList<QByteArray>{"Authorization"}
+            && routed->rawHeader("Authorization") == "Bearer " + token
+            && routed->sslConfiguration().peerVerifyMode() == QSslSocket::VerifyPeer,
+            "The device display trial must send only the independent current-weather request")) return false;
+
+    static const char *outsideTrial[] = {
+        "https://qing.cleargrass.com/daily/locate",
+        "https://qing.cleargrass.com/daily/searchCity?name=synthetic",
+        "https://qing.cleargrass.com/daily/hourlyForecasts?city_id=synthetic&metric=weather",
+        "https://qing.cleargrass.com/daily/dailyForecasts?city_id=synthetic&metric=weather",
+        "https://qing.cleargrass.com/daily/weatherNow?city_id=synthetic&extra=value",
+        "https://qing.cleargrass.com/daily/weatherNow?city_id=synthetic&city_id=second",
+        "https://qing.cleargrass.com:444/daily/weatherNow?city_id=synthetic",
+        "https://qing.cleargrass.com.example/daily/weatherNow?city_id=synthetic",
+    };
+    for (const auto url : outsideTrial) {
+        if (!require(!airm_bridge::makeStagingCurrentWeatherRequest("GET", sample(QUrl(url)), staging),
+                     "This request is outside the device display trial")) return false;
+    }
+    return require(!airm_bridge::makeStagingCurrentWeatherRequest("POST", source, staging),
+                   "The device display trial requires GET");
+}
+
 bool routingChecks(const QUrl &origin)
 {
     static const char *accepted[] = {
@@ -107,7 +138,7 @@ bool routingChecks(const QUrl &origin)
         && !airm_bridge::makeLabRequest("GET", source, QUrl("https://example.test:444"), token)
         && !airm_bridge::makeLabRequest("GET", source, QUrl("http://127.0.0.1:444"), token)
         && !airm_bridge::makeLabRequest("GET", source, origin, "invalid"),
-        "Method, origin, fixture credential or query encoding check failed");
+        "Method, origin, fixture credential or query encoding check failed") && currentWeatherStagingChecks();
 }
 
 QJsonDocument readFixture(const QDir &directory, const char *name)
@@ -291,6 +322,44 @@ bool checkIsolatedReply(const QUrl &origin, const QString &scenario)
             "A failed fixture request must expose a bounded Qt error and no transport data");
 }
 
+bool checkDeviceDisplayReply(const QStringList &args)
+{
+    if (!require(args.size() == 5 && !qEnvironmentVariableIsSet("LD_PRELOAD"),
+                 "The display preload must be cleared after launch")) return false;
+    for (const auto host : {"qing.cleargrass.com", "airm-bridge-fixtures-staging.fixture.workers.dev"}) {
+        if (!require(QHostInfo::fromName(QString::fromLatin1(host)).addresses()
+                == QList<QHostAddress>{QHostAddress::LocalHost},
+                "The display test requires both names on loopback")) return false;
+    }
+    const auto ca = QSslCertificate::fromPath(args.at(2));
+    if (!require(ca.size() == 1 && QSslSocket::supportsSsl(), "Display test CA or TLS backend unavailable"))
+        return false;
+    auto config = QSslConfiguration::defaultConfiguration();
+    config.setCaCertificates(ca);
+    QSslConfiguration::setDefaultConfiguration(config);
+
+    const auto expected = args.at(3);
+    const auto route = args.at(4);
+    QUrl source(QStringLiteral("https://qing.cleargrass.com/daily/") + route, QUrl::StrictMode);
+    if (route == "weatherNow") source.setQuery("city_id=mock-source-city");
+    QNetworkAccessManager manager;
+    manager.setProxy(QNetworkProxy::NoProxy);
+    QScopedPointer<QNetworkReply> reply(manager.get(sample(source)));
+    if (!require(waitForReply(reply.data()) && reply->url() == source,
+                 "The application reply must finish on the source URL")) return false;
+    const auto body = reply->readAll();
+    if (expected == "untrusted" || expected == "revoked" || expected == "invalid") {
+        const auto error = expected == "untrusted" ? QNetworkReply::SslHandshakeFailedError
+                         : expected == "revoked" ? QNetworkReply::OperationCanceledError
+                                                 : QNetworkReply::ProtocolFailure;
+        return require(reply->error() == error && body.isEmpty(),
+                       "The failed display request must yield no response data");
+    }
+    return require(reply->error() == QNetworkReply::NoError
+            && QJsonDocument::fromJson(body).object().value("data").toObject().value("source") == expected,
+            "The application must receive the expected display response");
+}
+
 }
 
 extern "C" const QUrl *airm_bridge_lab_fixture_origin_v1()
@@ -308,6 +377,7 @@ int main(int argc, char **argv)
     QCoreApplication app(argc, argv);
     const auto args = app.arguments();
     if (args.size() == 2 && args.at(1) == "--observe-paths") return checkPathObservation() ? 0 : 1;
+    if (args.value(1) == "--check-device-display-reply") return checkDeviceDisplayReply(args) ? 0 : 1;
     if (args.value(1) == "--staging-fixture-suite") return runStagingFixtures(args) ? 0 : 1;
     const auto expected = args.value(3);
     const bool isolated = expected.startsWith("isolated-") || expected == "fixture-suite-isolated";

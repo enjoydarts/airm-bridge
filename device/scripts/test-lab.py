@@ -3,15 +3,20 @@
 
 import contextlib
 import datetime
+import hashlib
 import http.server
+import json
 import os
 import pathlib
+import shlex
+import shutil
 import socket
 import ssl
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 BODY = b"fixture-ok\n"
 TOKEN = "Bearer " + "a" * 64
@@ -19,6 +24,8 @@ OBSERVED_PATHS = (
     "/daily/locate", "/daily/searchCity", "/daily/weatherNow",
     "/daily/hourlyForecasts", "/daily/dailyForecasts",
 )
+SOURCE_HOST = "qing.cleargrass.com"
+FIXTURE_HOST = "airm-bridge-fixtures-staging.fixture.workers.dev"
 
 
 def openssl(*args):
@@ -30,7 +37,7 @@ def openssl(*args):
         raise RuntimeError(result.stderr)
 
 
-def certificates(directory):
+def certificates(directory, device_display=False):
     ca = directory / "ca.pem"
     key = directory / "ca.key"
     openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-sha256", "-days", "7",
@@ -46,8 +53,11 @@ def certificates(directory):
         "default_md=sha256\npolicy=names\nunique_subject=no\n"
         "[names]\ncommonName=supplied\n".format(index, serial, directory)
     )
-    for name, alt in [("valid", "IP:127.0.0.1"), ("wrong-host", "DNS:wrong.example.test"),
-                      ("expired", "IP:127.0.0.1"), ("self-signed", "IP:127.0.0.1")]:
+    cases = [("valid", "IP:127.0.0.1"), ("wrong-host", "DNS:wrong.example.test"),
+             ("expired", "IP:127.0.0.1"), ("self-signed", "IP:127.0.0.1")]
+    if device_display:
+        cases.append(("device-display", "DNS:{},DNS:{}".format(SOURCE_HOST, FIXTURE_HOST)))
+    for name, alt in cases:
         private = str(directory / (name + ".key"))
         csr = str(directory / (name + ".csr"))
         cert = str(directory / (name + ".pem"))
@@ -111,8 +121,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 
 @contextlib.contextmanager
-def server(directory, cert, redirect, body=BODY, allow_early_close=False, stalled=False, port=0):
-    with http.server.HTTPServer(("127.0.0.1", port), Handler) as instance:
+def server(directory, cert, redirect, body=BODY, allow_early_close=False, stalled=False, port=0, handler=Handler):
+    with http.server.HTTPServer(("127.0.0.1", port), handler) as instance:
         instance.paths = []
         instance.redirect = redirect
         instance.body = body
@@ -262,6 +272,161 @@ def check_staging_fixture_bad_tls():
     print("An untrusted staging certificate stops the fixture request before HTTP authentication")
 
 
+class DeviceDisplayHandler(Handler):
+    def do_GET(self):
+        headers = self.headers
+        host = headers.get("Host")
+        self.server.paths.append((host, self.path))
+        source_headers = {
+            "app-sign": "mock-source-sign", "Cookie": "mock=source", "X-Device-Id": "mock-source-device",
+        }
+        if host == FIXTURE_HOST:
+            label = "fixture"
+            valid = (self.path == "/daily/weatherNow?city_id=test_bridgeville"
+                     and headers.get("Authorization") == TOKEN
+                     and all(headers.get(header) is None for header in source_headers))
+        else:
+            label = "original"
+            valid = (host == SOURCE_HOST
+                     and self.path in {"/daily/weatherNow?city_id=mock-source-city", "/daily/locate"}
+                     and headers.get("Authorization") == "Bearer mock-source-authorization"
+                     and all(headers.get(header) == value for header, value in source_headers.items()))
+        if not valid:
+            self.send_error(400)
+            return
+        if self.server.stalled:
+            self.server.request_received.set()
+            if not self.server.release_stalled.wait(3):
+                return
+        data = {"source": label}
+        if label == "fixture":
+            data.update(city_id="test_bridgeville",
+                        weather={"temperature": 10, "pub_time": 1893456000, "skycon": "CLOUDY"})
+            if self.server.body == b"invalid":
+                data["city_id"] = "different-fixture"
+        body = json.dumps({"code": 0, "data": data}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+def compile_device_display(directory, runtime):
+    app = directory / "synthetic-application"
+    shutil.copy2("airm-lab", str(app))
+    digest = hashlib.sha256(app.read_bytes()).hexdigest()
+    firmware = directory / "os-release"
+    firmware.write_text("CLEARGRASS_VERSION=4.5.6_0175\n")
+    library = directory / "libairm-device-fixture.so"
+    compiler = shlex.split(os.environ.get("CXX", "c++"))
+    qt = subprocess.check_output(["pkg-config", "--cflags", "--libs", "Qt5Network"],
+                                 universal_newlines=True).split()
+    subprocess.run(compiler + [
+        "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror", "-fPIC", "-shared", "-pthread",
+        "-DAIRM_DEVICE_FIXTURE", '-DAIRM_DEVICE_STOCK_SHA256="' + digest + '"',
+        '-DAIRM_OBSERVE_EXECUTABLE="' + str(app) + '"',
+        '-DAIRM_OBSERVE_FIRMWARE="' + str(firmware) + '"',
+        '-DAIRM_OBSERVE_DIRECTORY="' + str(runtime) + '"',
+        "fixture-route.cpp", "observation-gate.cpp", "routing.cpp", "compatibility-path.cpp",
+        "staging-fixture.cpp", "-Wl,-z,defs", "-Wl,--version-script=fixture-route.map",
+        "-o", str(library),
+    ] + qt + ["-ldl"], timeout=30, check=True)
+    preload = runtime / library.name
+    preload.symlink_to(library)
+    return app, firmware, preload
+
+
+def check_device_display():
+    if os.geteuid() != 0 or not pathlib.Path("/.dockerenv").exists():
+        raise RuntimeError("Run the display test in the isolated Linux lab container")
+    for host in (SOURCE_HOST, FIXTURE_HOST):
+        require_loopback(host)
+    with tempfile.TemporaryDirectory() as temporary, tempfile.TemporaryDirectory(dir="/dev/shm") as session:
+        directory, runtime = pathlib.Path(temporary), pathlib.Path(session)
+        app, firmware, preload = compile_device_display(directory, runtime)
+        fixture_expected = (FIXTURE_HOST, "/daily/weatherNow?city_id=test_bridgeville")
+        original_expected = (SOURCE_HOST, "/daily/weatherNow?city_id=mock-source-city")
+        permit = runtime / "permit"
+        credential = runtime / "fixture"
+        credential.write_text("https://" + FIXTURE_HOST + "\n" + "a" * 64 + "\n")
+        credential.chmod(0o600)
+        certificates(directory, device_display=True)
+
+        def run(expected, *, mode="airm-bridge-fixture-display-v1", model="CGS2", seconds=20,
+                permit_enabled=True, other_pid=False, route="weatherNow", revoke=None):
+            if permit.exists():
+                permit.unlink()
+            now = int(time.clock_gettime(getattr(time, "CLOCK_BOOTTIME", 7)) * 1000)
+            script = (
+                'umask 077\n'
+                'if [ "$6" = yes ]; then\n'
+                '  if [ "$7" = yes ]; then pid=1; else pid=$$; fi\n'
+                '  printf "%s\\nmodel %s\\npid %s\\nexpires_ms %s\\n" "$2" "$3" "$pid" "$4" > "$1/permit"\n'
+                'fi\n'
+                'export LD_PRELOAD="$5"\n'
+                'shift 7\n'
+                'exec "$@"\n'
+            )
+            command = ["/bin/sh", "-ec", script, "fixture", str(runtime), mode, model,
+                       str(now + seconds * 1000), str(preload), "yes" if permit_enabled else "no",
+                       "yes" if other_pid else "no", str(app), "--check-device-display-reply",
+                       str(directory / "ca.pem"), expected, route]
+            with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
+                try:
+                    if revoke is not None:
+                        if not revoke.request_received.wait(4):
+                            raise RuntimeError("No trial request to revoke")
+                        permit.unlink()
+                        revoke.release_stalled.set()
+                    stdout, stderr = child.communicate(timeout=8)
+                    if child.returncode or stdout or stderr:
+                        raise RuntimeError("Unexpected device display result for {}: {}".format(expected, stderr))
+                finally:
+                    if child.poll() is None:
+                        child.kill()
+                        child.communicate(timeout=5)
+
+        with server(directory, "device-display", False, port=443, handler=DeviceDisplayHandler) as instance:
+            run("fixture")
+            run("original", route="locate")
+            for denied in ({"permit_enabled": False}, {"model": "CGS1"}, {"other_pid": True},
+                           {"seconds": -1}, {"seconds": 31}, {"mode": "airm-bridge-observe-v1"}):
+                run("original", **denied)
+            firmware.write_text("CLEARGRASS_VERSION=4.5.7_0175\n")
+            run("original")
+            firmware.write_text("CLEARGRASS_VERSION=4.5.6_0175\n")
+            original_app = app.read_bytes()
+            app.write_bytes(original_app + b"synthetic modified digest")
+            run("original")
+            app.write_bytes(original_app)
+            credential.chmod(0o644)
+            run("original")
+            credential.chmod(0o600)
+            if instance.paths != [fixture_expected, (SOURCE_HOST, "/daily/locate")] + [original_expected] * 9:
+                raise RuntimeError("Display authorization changed unrelated requests or leaked source data")
+
+        with server(directory, "device-display", False, stalled=True,
+                    port=443, handler=DeviceDisplayHandler) as instance:
+            instance.request_received = threading.Event()
+            run("revoked", revoke=instance)
+            if instance.paths != [fixture_expected]:
+                raise RuntimeError("Revocation must cancel the result without a second request")
+
+        with server(directory, "self-signed", False, port=443, handler=DeviceDisplayHandler) as instance:
+            run("untrusted")
+            if instance.paths:
+                raise RuntimeError("An invalid certificate must prevent HTTP authentication")
+
+        with server(directory, "device-display", False, body=b"invalid",
+                    port=443, handler=DeviceDisplayHandler) as instance:
+            run("invalid")
+            if instance.paths != [fixture_expected]:
+                raise RuntimeError("An invalid display response must not cause a subsequent original request")
+    print("Device display route: independent credentials, identity, permit, revocation and TLS passed")
+
+
 def main():
     check_observation(False)
     check_observation(True)
@@ -290,5 +455,7 @@ if __name__ == "__main__":
         check_staging_tls_stall()
     elif sys.argv[1:] == ["--staging-fixture-bad-tls"]:
         check_staging_fixture_bad_tls()
+    elif sys.argv[1:] == ["--device-display"]:
+        check_device_display()
     else:
         main()

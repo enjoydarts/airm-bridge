@@ -31,7 +31,7 @@ WORKDIR /lab
 COPY device/hook/ ./
 COPY device/scripts/ ./scripts/
 RUN make -j"$BUILD_JOBS"
-CMD ["/bin/sh", "-ec", "python3 scripts/verify-abi.py airm-lab libairm-observe.so libairm-fixture-route.so airm-staging-tls && python3 scripts/test-loader-bindings.py && python3 scripts/test-lab.py && python3 scripts/test-device-observation.py"]
+CMD ["/bin/sh", "-ec", "printf '%s\\n' '127.0.0.1 qing.cleargrass.com airm-bridge-fixtures-staging.fixture.workers.dev' >> /etc/hosts && python3 scripts/verify-abi.py airm-lab libairm-observe.so libairm-fixture-route.so airm-staging-tls && python3 scripts/test-loader-bindings.py && python3 scripts/test-lab.py && python3 scripts/test-device-observation.py && python3 scripts/test-lab.py --device-display"]
 
 FROM node:24-bookworm@sha256:ea359ad08a3cc17632a4d77b1b77a48f20650100a131464395a4a2c5be04a300 AS fixture-integration
 WORKDIR /worker

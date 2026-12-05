@@ -1,6 +1,10 @@
 #include "routing.h"
 #include "compatibility-path.h"
 #include "staging-fixture.h"
+#ifdef AIRM_DEVICE_FIXTURE
+#include "observation-gate.h"
+#include <exception>
+#endif
 
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -67,6 +71,12 @@ private:
     void start(const QNetworkRequest &request)
     {
         if (isFinished()) return;
+#ifdef AIRM_DEVICE_FIXTURE
+        if (!airm_bridge::deviceFixtureActive()) {
+            fail(OperationCanceledError);
+            return;
+        }
+#endif
         // Qt 5.14 deletes descendant replies recursively in the application manager.
         // Keep the private manager outside that QObject tree to avoid double deletion.
         transport_ = std::make_unique<QNetworkAccessManager>();
@@ -92,6 +102,12 @@ private:
     void complete()
     {
         if (isFinished()) return;
+#ifdef AIRM_DEVICE_FIXTURE
+        if (!airm_bridge::deviceFixtureActive()) {
+            fail(OperationCanceledError);
+            return;
+        }
+#endif
         if (upstream_->error() == SslHandshakeFailedError) {
             fail(SslHandshakeFailedError);
             return;
@@ -116,6 +132,20 @@ private:
             fail(ProtocolFailure);
             return;
         }
+#ifdef AIRM_DEVICE_FIXTURE
+        const auto weather = data.toObject().value("weather").toObject();
+        if (data.toObject().value("city_id") != "test_bridgeville"
+            || !weather.value("temperature").isDouble()
+            || !weather.value("pub_time").isDouble()
+            || weather.value("skycon").toString().isEmpty()) {
+            fail(ProtocolFailure);
+            return;
+        }
+        if (!airm_bridge::deviceFixtureActive()) {
+            fail(OperationCanceledError);
+            return;
+        }
+#endif
 
         setAttribute(QNetworkRequest::HttpStatusCodeAttribute, 200);
         setAttribute(QNetworkRequest::ConnectionEncryptedAttribute, true);
@@ -149,7 +179,9 @@ private:
 
 }
 
+#ifndef AIRM_DEVICE_FIXTURE
 extern "C" void airm_bridge_fixture_route_staging_v1() {}
+#endif
 
 QNetworkReply *QNetworkAccessManager::createRequest(
     Operation operation, const QNetworkRequest &request, QIODevice *outgoingData)
@@ -159,6 +191,20 @@ QNetworkReply *QNetworkAccessManager::createRequest(
         "_ZN21QNetworkAccessManager13createRequestENS_9OperationERK15QNetworkRequestP9QIODevice", "Qt_5"));
     if (!original) std::abort();
 
+#ifdef AIRM_DEVICE_FIXTURE
+    if (operation == GetOperation && !outgoingData
+        && QLatin1String(airm_bridge::compatibilityPath(request.url())) == "/daily/weatherNow") {
+        try {
+            if (const auto fixture = airm_bridge::deviceFixture()) {
+                if (const auto routed = airm_bridge::makeStagingCurrentWeatherRequest("GET", request, *fixture)) {
+                    return new FixtureReply(this, request, *routed);
+                }
+            }
+        } catch (const std::exception &) {
+            // If local trial setup fails, give Qt the original request.
+        }
+    }
+#else
     using LabOrigin = const QUrl *(*)();
     static const auto labOrigin = reinterpret_cast<LabOrigin>(dlsym(RTLD_DEFAULT, "airm_bridge_lab_fixture_origin_v1"));
     using LabStaging = const airm_bridge::StagingFixture *(*)();
@@ -176,5 +222,6 @@ QNetworkReply *QNetworkAccessManager::createRequest(
             }
         }
     }
+#endif
     return original(this, operation, request, outgoingData);
 }

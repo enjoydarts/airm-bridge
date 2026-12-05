@@ -20,6 +20,17 @@ bool fixtureTokenValid(const QByteArray &token)
     return pattern.match(QString::fromLatin1(token)).hasMatch();
 }
 
+std::optional<StagingFixture> parseStagingFixtureCredential(const QByteArray &payload)
+{
+    const auto lines = payload.split('\n');
+    if (lines.size() != 3 || !lines.last().isEmpty() || !fixtureTokenValid(lines.at(1))) {
+        return std::nullopt;
+    }
+    const auto origin = QString::fromLatin1(lines.first());
+    if (!stagingFixtureOrigin(origin)) return std::nullopt;
+    return StagingFixture{QUrl(origin, QUrl::StrictMode), lines.at(1)};
+}
+
 QByteArray readStagingFixtureToken(const QString &origin)
 {
     if (isatty(STDIN_FILENO)) return {};
@@ -27,10 +38,9 @@ QByteArray readStagingFixtureToken(const QString &origin)
     const auto size = std::fread(input.data(), 1, input.size(), stdin);
     if (std::ferror(stdin) || size == input.size()) return {};
     const QByteArray payload(input.data(), static_cast<int>(size));
-    const QByteArray prefix = origin.toLatin1() + '\n';
-    if (!payload.startsWith(prefix) || payload.size() != prefix.size() + 65 || !payload.endsWith('\n')) return {};
-    const auto token = payload.mid(prefix.size(), 64);
-    return fixtureTokenValid(token) ? token : QByteArray();
+    const auto fixture = parseStagingFixtureCredential(payload);
+    if (!fixture || fixture->origin.toString(QUrl::FullyEncoded) != origin) return {};
+    return fixture->token;
 }
 
 }

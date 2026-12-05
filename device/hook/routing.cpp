@@ -105,4 +105,13 @@ std::optional<QNetworkRequest> makeStagingFixtureRequest(
     return fixtureRequest(source, staging.origin, staging.token, true);
 }
 
+std::optional<QNetworkRequest> makeStagingCurrentWeatherRequest(
+    const QByteArray &method, const QNetworkRequest &source, const StagingFixture &staging)
+{
+    if (method != "GET" || QLatin1String(compatibilityPath(source.url())) != "/daily/weatherNow") {
+        return std::nullopt;
+    }
+    return makeStagingFixtureRequest(source, staging);
+}
+
 }

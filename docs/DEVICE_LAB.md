@@ -83,3 +83,17 @@ expires_ms <absolute milliseconds on CLOCK_BOOTTIME>
 ```
 
 When the device observer starts with its dedicated library as the sole `LD_PRELOAD` value, it clears that value from the process environment. Child processes started by the application therefore do not inherit the observer. The synthetic lab checks this behavior along with exact request delegation, identity and permit checks, log isolation, revocation, and expiry. The device build does not arrange a process restart or install the library. Verify the real launch and recovery during the approved device trial.
+
+## Current-weather display trial build
+
+The display trial has its own ARM64 build and permit. Use the private approved SHA-256 in the same toolchain as the observation build.
+
+```sh
+AIRM_DEVICE_STOCK_SHA256="$approved_stock_sha256" make -C device/hook fixture-device
+```
+
+The build writes `build-output/device-fixture/libairm-device-fixture.so` with mode `0600`. It requires the same executable and firmware identity checks as the observer. It reads the permit in the root-owned `0700` tmpfs directory `/tmp/airm-bridge-fixture-display`. The permit uses `airm-bridge-fixture-display-v1` on its first line. A separate root-owned `0600` file named `fixture` contains the dedicated staging origin and independent bearer, each terminated by a newline.
+
+The trial forwards only `GET /daily/weatherNow` with one valid city ID on the exact Qingping weather origin. It constructs a new request with the fixed synthetic city ID `test_bridgeville` and the independent bearer. Qt handles other requests with their original transport. The permit and credential must still be present with the original permissions when a trial request starts and when the reply completes. The library clears its dedicated preload value from the app's process environment.
+
+The synthetic test maps both names to loopback inside a network-disabled container. It tests delegation, isolation of vendor headers, the fixed query, TLS errors, and revocation during a request. App rendering and cache isolation on the owner device require separate verification.

@@ -14,4 +14,7 @@ std::optional<QNetworkRequest> makeLabRequest(
 std::optional<QNetworkRequest> makeStagingFixtureRequest(
     const QNetworkRequest &source, const StagingFixture &staging);
 
+std::optional<QNetworkRequest> makeStagingCurrentWeatherRequest(
+    const QByteArray &method, const QNetworkRequest &source, const StagingFixture &staging);
+
 }
