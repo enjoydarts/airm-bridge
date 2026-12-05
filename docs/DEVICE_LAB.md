@@ -16,6 +16,7 @@ The lab verifies the following.
 - The five selected HTTPS GET paths on the exact source host are eligible for construction of a new loopback-only request. The lab compares paths as represented by Qt and validates and rebuilds the query. The new request uses the fixture credential and a fresh TLS configuration with peer verification, no client key, and controls that disable cookie and authentication reuse. The lab exercises nearby paths, alternate source hosts, unsupported metrics, duplicate parameters, and the unchanged request case.
 - An ephemeral test CA is trusted by the standalone client for its loopback test only. Qt verifies the expected server identity and rejects the wrong host, expired, and self-signed certificates. HTTP redirects are left unfollowed.
 - The observer resolves the Qt 5 GET symbol with the Linux loader and delegates with the same request and manager. Only the marker exported by the standalone client enables an observation line. The observer examines no request contents and changes no request.
+- The loader trace compares the standalone client's versioned GET binding with and without the observer. The expected targets are Qt Network and the observer, respectively. The trace must end without application initialization or transfer of control. Separate runtime tests then exercise the client.
 - The audit uses `readelf` headers, dynamic dependencies and version needs, and the container loader's `--list`. The test container receives no host mounts and runs without external network access.
 
 ## Fixture Worker integration
