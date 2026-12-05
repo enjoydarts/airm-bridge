@@ -1,0 +1,252 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import { createDeviceHandler } from '../apps/api/live-device.ts';
+import { fixtureSet } from '../packages/contracts/index.ts';
+
+const token = 'ab'.repeat(32);
+const baseUrl = 'https://device.example';
+const date = '2030-01-01';
+const datetime = '2030-01-01 00:00';
+const timestamp = 1893456000;
+const coverage = { availableHours: 24, expectedHours: 24 };
+const fixture = (name) => JSON.parse(readFileSync(new URL(`../fixtures/synthetic/${name}.json`, import.meta.url), 'utf8'));
+
+const device = {
+  id: 'device_a', ownerId: 'owner_a', label: 'Device',
+  tokenVersion: 1, syncTokenVersion: 0, syncTokenEnabled: false,
+  createdAt: '2026-12-02T00:00:00.000Z', updatedAt: '2026-12-02T00:00:00.000Z',
+  lastSeenAt: null, revokedAt: null,
+};
+const localLocation = {
+  id: 'location_a', ownerId: 'owner_a', label: 'Bridgeville', nameEn: 'Bridgeville',
+  nameJa: '橋町', country: 'Example', latitude: 0, longitude: 0, timezone: 'Etc/UTC',
+  createdAt: device.createdAt, updatedAt: device.updatedAt,
+};
+const savedLocation = { ...localLocation, id: 'location_b', label: 'Riverton', nameEn: null, nameJa: null };
+const privateLocation = { ...savedLocation, id: 'location_c', ownerId: 'owner_b', label: 'Riverton private' };
+const assignment = {
+  deviceId: device.id, revision: 1, updatedAt: device.updatedAt,
+  source: 'manual', locationId: localLocation.id, location: localLocation, observedAt: null,
+};
+const store = {
+  authenticateDevice: async (input) => input === token ? device : null,
+  getAssignment: async (ownerId, deviceId) => ownerId === device.ownerId && deviceId === device.id ? assignment : null,
+  getLocation: async (ownerId, id) => [localLocation, savedLocation, privateLocation]
+    .find((place) => place.ownerId === ownerId && place.id === id) ?? null,
+  listLocations: async (ownerId) => [localLocation, savedLocation, privateLocation].filter((place) => place.ownerId === ownerId),
+};
+
+const weather = {
+  current: { date, datetime, timestamp, skycon: 'CLOUDY', temperature: 10, humidity: 0.45, ultraviolet: 0 },
+  hourly: [{ date, datetime, timestamp, skycon: 'CLOUDY', temperature: 10, humidity: 0.45, ultraviolet: 0 }],
+  daily: [{
+    date, timestamp, skycon: { value: 'CLOUDY', day: 'CLEAR_DAY', night: 'CLEAR_NIGHT' },
+    temperature: { min: 8, max: 16, avg: 12, coverage },
+    humidity: { min: 0.3, max: 0.8, avg: 0.45, coverage },
+  }],
+};
+const airQuality = {
+  current: { date, datetime, timestamp, value: 21 },
+  hourly: [{ date, datetime, timestamp, value: 21 }],
+  daily: [{ date, timestamp, min: 15, max: 27, coverage }],
+};
+const provider = {
+  getWeather: async () => ({ data: weather, fetchedAt: timestamp, freshness: 'fresh' }),
+  getAirQuality: async () => ({ data: airQuality, fetchedAt: timestamp, freshness: 'fresh' }),
+};
+
+function request(path, { method = 'GET', authorization = `Bearer ${token}` } = {}) {
+  const headers = authorization === null ? {} : { Authorization: authorization };
+  return new Request(`${baseUrl}${path}`, { method, headers });
+}
+
+async function responseBody(response, status = 200) {
+  assert.equal(response.status, status);
+  assert.equal(response.headers.get('Cache-Control'), 'no-store');
+  assert.equal(response.headers.get('Content-Type'), 'application/json; charset=utf-8');
+  return await response.json();
+}
+
+test('device operations require the independent bearer and a supplied limiter runs before the store', async () => {
+  let authenticationCalls = 0;
+  let limitCalls = 0;
+  let allowed = false;
+  const handler = createDeviceHandler({
+    store: {
+      ...store,
+      authenticateDevice: async (candidate) => {
+        authenticationCalls++;
+        return store.authenticateDevice(candidate);
+      },
+    },
+    provider,
+    allowRequest: async (incoming, candidate) => {
+      limitCalls++;
+      assert.equal(incoming.method, 'GET');
+      assert.match(candidate, /^[a-f0-9]{64}$/u);
+      return allowed;
+    },
+  });
+  for (const authorization of [null, 'Basic device', 'Bearer too-short']) {
+    const response = await handler(request('/daily/locate', { authorization }));
+    assert.equal(response.headers.get('WWW-Authenticate'), 'Bearer');
+    assert.deepEqual(await responseBody(response, 401), { code: 1003, desc: 'Unauthorized' });
+  }
+  assert.equal(limitCalls, 0);
+  await responseBody(await handler(request('/daily/locate')), 429);
+  assert.equal(authenticationCalls, 0);
+  allowed = true;
+  await responseBody(await handler(request('/daily/locate', { authorization: `Bearer ${'cd'.repeat(32)}` })), 401);
+  await responseBody(await handler(request('/daily/locate')));
+  assert.equal(authenticationCalls, 2);
+});
+
+test('locate and search use the assignment and saved locations of the authenticated owner', async () => {
+  const handler = createDeviceHandler({ store, provider });
+  const locate = await responseBody(await handler(request('/daily/locate')));
+  assert.deepEqual(locate.data, {
+    city_id: 'location_a', name: 'Bridgeville', name_cn: 'Bridgeville', name_en: 'Bridgeville',
+    name_cn_tw: 'Bridgeville', country: 'Example', country_cn: 'Example', country_en: 'Example',
+    country_cn_tw: 'Example', area_cn_second: '', timezone: 'Etc/UTC', timezone_gmt: 'GMT+0:00',
+    coordinate: { latitude: '0', longitude: '0' },
+  });
+  const search = await responseBody(await handler(request('/daily/searchCity?name=ＲＩＶＥＲ')));
+  assert.deepEqual(search.data.device.map(({ city_id }) => city_id), ['location_b']);
+  const searchJapanese = await responseBody(await handler(request('/daily/searchCity?name=橋町')));
+  assert.deepEqual(searchJapanese.data.device.map(({ city_id }) => city_id), ['location_a']);
+  const response = await handler(request('/daily/weatherNow?city_id=location_c'));
+  assert.deepEqual(await responseBody(response, 404), { code: 1005, desc: 'Unknown city' });
+});
+
+test('a synced assignment uses a city ID scoped to the device and supplies its saved coordinates', async () => {
+  const synced = {
+    ...assignment, source: 'sync', locationId: null, observedAt: device.updatedAt,
+    location: { ...localLocation, id: null, latitude: 27.7, longitude: 85.3, timezone: 'Asia/Kathmandu' },
+  };
+  const seen = [];
+  const handler = createDeviceHandler({
+    store: { ...store, getAssignment: async () => synced },
+    provider: {
+      ...provider,
+      getWeather: async (place) => {
+        seen.push(place);
+        return provider.getWeather();
+      },
+    },
+  });
+  const locate = await responseBody(await handler(request('/daily/locate')));
+  assert.equal(locate.data.city_id, 'ab_device_a');
+  assert.equal(locate.data.timezone_gmt, 'GMT+5:45');
+  const response = await handler(request('/daily/hourlyForecasts?city_id=ab_device_a&metric=weather'));
+  assert.equal(response.headers.get('X-AirM-Freshness'), 'fresh');
+  await responseBody(response);
+  await responseBody(await handler(request('/daily/hourlyForecasts?city_id=ab_device_b&metric=weather')), 404);
+  assert.deepEqual(seen, [{ latitude: 27.7, longitude: 85.3, timezone: 'Asia/Kathmandu' }]);
+});
+
+test('live successes preserve the known forecast shapes and US AQI on all four forecasts', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: timestamp * 1000 + 30_000 });
+  const handler = createDeviceHandler({ store, provider });
+  const locate = await responseBody(await handler(request('/daily/locate')));
+  const searchCity = await responseBody(await handler(request('/daily/searchCity?name=Bridgeville')));
+  const query = '?city_id=location_a';
+  const currentResponse = await handler(request(`/daily/weatherNow${query}`));
+  assert.equal(currentResponse.headers.get('X-AirM-Freshness'), 'fresh');
+  const weatherNow = await responseBody(currentResponse);
+  const currentFixture = fixture('weather-now');
+  assert.deepEqual(weatherNow, {
+    ...currentFixture,
+    data: {
+      ...currentFixture.data,
+      city_id: 'location_a',
+      weather: { ...currentFixture.data.weather, aqi: null, vehicle_limit: { type: null } },
+    },
+  });
+
+  const results = {};
+  for (const [period, metric, name, key] of [
+    ['hourly', 'weather', 'hourly-weather', 'hourlyWeather'],
+    ['daily', 'weather', 'daily-weather', 'dailyWeather'],
+    ['hourly', 'aqi_us', 'hourly-aqi-us', 'hourlyAqiUs'],
+    ['daily', 'aqi_us', 'daily-aqi-us', 'dailyAqiUs'],
+  ]) {
+    const response = await handler(request(`/daily/${period}Forecasts${query}&metric=${metric}`));
+    assert.equal(response.headers.get('X-AirM-Freshness'), 'fresh');
+    results[key] = await responseBody(response);
+    const expected = fixture(name);
+    assert.deepEqual(results[key], { ...expected, data: expected.data.slice(0, 1) });
+  }
+  assert.doesNotThrow(() => fixtureSet.parse({
+    locate, searchCity, ...results,
+    weatherNow: { ...currentFixture, data: { ...currentFixture.data, city_id: 'location_a' } },
+  }));
+});
+
+test('known routes reject unsupported metrics, duplicate keys, extra keys, and bad encodings', async () => {
+  const handler = createDeviceHandler({ store, provider });
+  for (const path of [
+    '/daily/locate?city_id=location_a',
+    '/daily/searchCity?name=Tokyo&name=Osaka',
+    '/daily/searchCity?name=%F0%28%8C%28',
+    '/daily/searchCity?name=%00',
+    '/daily/searchCity?name=%0ATokyo',
+    '/daily/weatherNow?city_id=location_a&metric=weather',
+    '/daily/weatherNow?city_id=location_a%2Fother',
+    '/daily/hourlyForecasts?city_id=location_a',
+    '/daily/dailyForecasts?city_id=location_a&metric=weather&metric=aqi_us',
+  ]) await responseBody(await handler(request(path)), 400);
+
+  for (const metric of ['aqi', 'humidity']) {
+    const response = await handler(request(`/daily/hourlyForecasts?city_id=location_a&metric=${metric}`));
+    assert.deepEqual(await responseBody(response, 400), { code: 1009, desc: 'Unsupported metric' });
+  }
+  for (const path of ['/daily/now', '/daily/locate/', '/daily/locate-other', '/firmware/update']) {
+    await responseBody(await handler(request(path)), 404);
+  }
+  const method = await handler(request('/daily/locate', { method: 'POST' }));
+  assert.equal(method.headers.get('Allow'), 'GET');
+  await responseBody(method, 405);
+});
+
+test('missing weather and AQI readings stay null and any stale now dataset marks the response stale', async () => {
+  const handler = createDeviceHandler({
+    store,
+    provider: {
+      getWeather: async () => ({
+        data: {
+          current: null,
+          hourly: [{ ...weather.hourly[0], skycon: null, temperature: null, humidity: null }],
+          daily: [],
+        },
+        fetchedAt: timestamp,
+        freshness: 'fresh',
+      }),
+      getAirQuality: async () => ({ data: { current: null, hourly: [], daily: [] }, fetchedAt: timestamp, freshness: 'stale' }),
+    },
+  });
+  const query = '?city_id=location_a';
+  const now = await handler(request(`/daily/weatherNow${query}`));
+  assert.equal(now.headers.get('X-AirM-Freshness'), 'stale');
+  assert.deepEqual((await responseBody(now)).data.weather, {
+    pub_time: null, skycon: null, temp_max: null, temp_min: null, temperature: null,
+    aqi: null, aqi_us: null, ultraviolet: null, vehicle_limit: { type: null },
+  });
+  const forecast = await responseBody(await handler(request(`/daily/hourlyForecasts${query}&metric=weather`)));
+  assert.equal(forecast.data[0].skycon.value, null);
+  assert.equal(forecast.data[0].temperature.value, null);
+  assert.equal(forecast.data[0].humidity.value, null);
+});
+
+test('an upstream exception returns a stable 502 without including location or bearer details', async () => {
+  const handler = createDeviceHandler({
+    store,
+    provider: {
+      ...provider,
+      getAirQuality: async () => { throw new Error(`failure for ${token} at 27.7,85.3`); },
+    },
+  });
+  const response = await handler(request('/daily/weatherNow?city_id=location_b'));
+  assert.equal(response.headers.get('X-AirM-Freshness'), null);
+  assert.deepEqual(await responseBody(response, 502), { code: 1007, desc: 'Forecast service unavailable' });
+});

@@ -5,6 +5,7 @@ The management handler runs on the web origin. It uses a server-side session ver
 | Method and resource | Purpose |
 | --- | --- |
 | `GET /api/v1/health` | Service status |
+| `POST, DELETE /api/v1/session` | Verify the independent admin login credential or clear the browser session |
 | `GET, POST /api/v1/devices` | List owned devices or create an independently authenticated device |
 | `PATCH, DELETE /api/v1/devices/:id` | Rename or revoke an owned device |
 | `POST /api/v1/devices/:id/rotate-token` | Rotate the device credential |
@@ -19,3 +20,7 @@ The management handler runs on the web origin. It uses a server-side session ver
 Device and sync credentials are issued in the corresponding create or rotate response. D1 stores credential hashes. An unassigned device has revision zero. Writes against an outdated revision return HTTP 409 with the current revision. A failed provider lookup leaves the owned assignment readable with an unavailable preview status.
 
 The sync endpoint accepts a label, latitude, longitude, IANA timezone, observed UTC time, and expected revision. A successful response contains the outcome and revision. The store accepts observations from the preceding 24 hours through five minutes in the future. Repeated identical observations are idempotent.
+
+The Edge Worker serves one configured HTTPS origin. Mode `web` accepts the management API and sets a host-only Secure, HttpOnly, SameSite cookie for the configured owner after login. Mode `device` serves the device compatibility API with its separate bearer credentials. Both modes use D1 and a rate-limit binding. Optional KV stores provider forecast data under hashed cache keys.
+
+The device compatibility path remains disabled until `DEVICE_LIVE_ENABLED` and `OPEN_METEO_ENABLED` are both explicitly true. Live responses represent unknown present conditions, China AQI, and road restrictions as unavailable. Test how the approved device renders these fields before enabling the live device API. Browser preview and forward geocoding require `OPEN_METEO_ENABLED` only.
