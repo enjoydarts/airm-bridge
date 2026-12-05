@@ -12,11 +12,11 @@ const run = promisify(execFile);
 const directory = await mkdtemp(join(tmpdir(), 'airm-qt-tls-'));
 const fixtureDirectory = fileURLToPath(new URL('../fixtures/synthetic/', import.meta.url));
 const digest = createHash('sha256').update('a'.repeat(64)).digest('hex');
-const [client, library] = process.argv.slice(2);
+const [client, observer, router] = process.argv.slice(2);
 let worker;
 
 try {
-  assert.ok(client && library, 'Pass the standalone Qt client and observation library paths');
+  assert.ok(client && observer && router, 'Pass the standalone Qt client, observer, and fixture routing paths');
   const certificate = join(directory, 'server.pem');
   const key = join(directory, 'server.key');
   const ca = join(directory, 'ca.pem');
@@ -44,11 +44,23 @@ try {
   assert.equal(plain.stdout, '7 fixture responses matched\n');
   assert.equal(plain.stderr, '');
 
-  options.env.LD_PRELOAD = resolve(library);
+  options.env.LD_PRELOAD = resolve(observer);
   const observed = await run(client, [origin, ca, 'fixture-suite', fixtureDirectory], options);
   assert.equal(observed.stdout, plain.stdout);
   assert.equal(observed.stderr, '');
-  console.log('ARM64 Qt matched all 7 HTTPS Worker responses with and without the observer.');
+
+  options.env.LD_PRELOAD = resolve(router);
+  const isolated = await run(client, [origin, ca, 'fixture-suite-isolated', fixtureDirectory], options);
+  assert.equal(isolated.stdout, plain.stdout);
+  assert.equal(isolated.stderr, '');
+
+  options.env.LD_PRELOAD = resolve(router) + ':' + resolve(observer);
+  const isolatedObserved = await run(client, [origin, ca, 'fixture-suite-isolated', fixtureDirectory], options);
+  assert.equal(isolatedObserved.stdout, plain.stdout);
+  assert.equal(isolatedObserved.stderr, [
+    'locate', 'searchCity', 'weatherNow', 'hourlyForecasts', 'dailyForecasts', 'hourlyForecasts', 'dailyForecasts',
+  ].map((path) => `airm-bridge: observed Qt GET /daily/${path}\n`).join(''));
+  console.log('ARM64 Qt matched all 7 HTTPS Worker responses through the direct and isolated reply paths.');
 } finally {
   try {
     await worker?.dispose();

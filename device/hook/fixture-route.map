@@ -1,0 +1,4 @@
+Qt_5 {
+    global: _ZN21QNetworkAccessManager13createRequestENS_9OperationERK15QNetworkRequestP9QIODevice;
+    local: *;
+};

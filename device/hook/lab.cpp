@@ -10,6 +10,7 @@
 #include <QNetworkAccessManager>
 #include <QNetworkProxy>
 #include <QNetworkReply>
+#include <QPointer>
 #include <QScopedPointer>
 #include <QSslConfiguration>
 #include <QSslKey>
@@ -39,6 +40,7 @@ bool waitForReply(QNetworkReply *reply)
 }
 
 const QByteArray token(64, 'a');
+const QUrl *fixtureOrigin = nullptr;
 
 QNetworkRequest sample(const QUrl &url)
 {
@@ -111,7 +113,7 @@ QJsonDocument readFixture(const QDir &directory, const char *name)
     return QJsonDocument::fromJson(file.readAll());
 }
 
-bool verifyFixtures(const QUrl &origin, const QDir &directory)
+bool verifyFixtures(const QUrl &origin, const QDir &directory, bool isolated)
 {
     const auto location = readFixture(directory, "locate.json");
     const auto search = readFixture(directory, "search-city.json");
@@ -149,19 +151,93 @@ bool verifyFixtures(const QUrl &origin, const QDir &directory)
         const auto routed = airm_bridge::makeLabRequest("GET", sample(source), origin, token);
         if (!require(expected.isObject() && routed.has_value(), test.file)) return false;
 
-        QScopedPointer<QNetworkReply> reply(manager.get(*routed));
-        const bool received = waitForReply(reply.data())
-            && reply->error() == QNetworkReply::NoError
-            && reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() == 200
+        QScopedPointer<QNetworkReply> reply(manager.get(isolated ? sample(source) : *routed));
+        const auto finished = waitForReply(reply.data());
+        const auto status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const auto body = reply->readAll();
+        const bool received = finished && reply->error() == QNetworkReply::NoError && status == 200
             && reply->rawHeader("Content-Type") == "application/json; charset=utf-8"
             && reply->rawHeader("Cache-Control") == "no-store"
-            && QJsonDocument::fromJson(reply->readAll()) == expected;
-        if (!require(received, test.file)) return false;
+            && QJsonDocument::fromJson(body) == expected;
+        if (!received) {
+            std::fprintf(stderr, "%s: finished=%d error=%d status=%d body_bytes=%d\n",
+                         test.file, finished, int(reply->error()), status, int(body.size()));
+            return false;
+        }
     }
     std::puts("7 fixture responses matched");
     return true;
 }
 
+bool checkIsolatedReply(const QUrl &origin, const QString &scenario)
+{
+    QUrl url(QStringLiteral("https://qing.cleargrass.com/daily/locate"));
+    if (scenario == "passthrough") {
+        url = origin;
+        url.setPath(QStringLiteral("/outside-allowlist"));
+    }
+    QNetworkAccessManager manager;
+    manager.setProxy(QNetworkProxy::NoProxy);
+    manager.setAutoDeleteReplies(scenario == "auto-delete");
+    if (scenario == "caller-proxy") {
+        manager.setProxy(QNetworkProxy(QNetworkProxy::HttpProxy, QStringLiteral("127.0.0.1"), 1));
+    }
+
+    int completions = 0;
+    int exposedSslErrors = 0;
+    QNetworkReply *completedReply = nullptr;
+    QObject::connect(&manager, &QNetworkAccessManager::finished, &manager, [&](QNetworkReply *reply) {
+        ++completions;
+        completedReply = reply;
+    });
+    QObject::connect(&manager, &QNetworkAccessManager::sslErrors, &manager, [&] { ++exposedSslErrors; });
+
+    QPointer<QNetworkReply> reply(manager.get(sample(url)));
+    if (!require(reply && !reply->isFinished() && reply->manager() == &manager
+            && reply->request().url() == url && reply->url() == url,
+            "The application must receive a pending reply owned by its own manager")) return false;
+    if (scenario == "abort") {
+        reply->abort();
+        reply->abort();
+    }
+    if (scenario == "auto-delete") {
+        if (!require(waitForReply(reply.data()), "The automatic-delete reply did not complete")) return false;
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        return require(!reply && completions == 1, "The application manager must auto-delete its completed reply");
+    }
+    if (!require(waitForReply(reply.data()) && completions == 1 && completedReply == reply.data()
+            && exposedSslErrors == 0,
+            "Expected one application completion without an exposed transport SSL signal")) return false;
+
+    const auto body = reply->readAll();
+    const auto status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    if (scenario == "success" || scenario == "caller-proxy") {
+        return require(status == 200 && reply->error() == QNetworkReply::NoError
+                && reply->attribute(QNetworkRequest::ConnectionEncryptedAttribute).toBool()
+                && reply->rawHeader("Content-Type") == "application/json; charset=utf-8"
+                && reply->rawHeader("Cache-Control") == "no-store" && !reply->hasRawHeader("Set-Cookie")
+                && QJsonDocument::fromJson(body).object().value("code").toInt(-1) == 0,
+                "The application must receive the verified fixture and fresh response metadata");
+    }
+    if (scenario == "passthrough") {
+        return require(status == 200 && body == "fixture-ok\n", "An unrelated request must use the ordinary path");
+    }
+
+    auto expectedError = QNetworkReply::ProtocolFailure;
+    if (scenario.startsWith("tls-")) expectedError = QNetworkReply::SslHandshakeFailedError;
+    if (scenario == "abort") expectedError = QNetworkReply::OperationCanceledError;
+    if (scenario == "timeout") expectedError = QNetworkReply::TimeoutError;
+    return require(reply->error() == expectedError && status == 0 && body.isEmpty()
+            && !reply->attribute(QNetworkRequest::RedirectionTargetAttribute).isValid(),
+            "A failed fixture request must expose a bounded Qt error and no transport data");
+}
+
+}
+
+extern "C" const QUrl *airm_bridge_lab_fixture_origin_v1()
+{
+    return fixtureOrigin;
 }
 
 int main(int argc, char **argv)
@@ -170,7 +246,8 @@ int main(int argc, char **argv)
     const auto args = app.arguments();
     if (args.size() == 2 && args.at(1) == "--observe-paths") return checkPathObservation() ? 0 : 1;
     const auto expected = args.value(3);
-    const bool isFixtureSuite = expected == "fixture-suite";
+    const bool isolated = expected.startsWith("isolated-") || expected == "fixture-suite-isolated";
+    const bool isFixtureSuite = expected == "fixture-suite" || expected == "fixture-suite-isolated";
     if (!require(args.size() == (isFixtureSuite ? 5 : 4),
                  "Usage: airm-lab LOOPBACK_HTTPS CA_PEM success|tls-CASE|redirect|passthrough|fixture-suite [FIXTURES]"))
         return 1;
@@ -183,7 +260,9 @@ int main(int argc, char **argv)
     QSslConfiguration::setDefaultConfiguration(config);
     if (!routingChecks(origin)) return 1;
 
-    if (isFixtureSuite) return verifyFixtures(origin, QDir(args.at(4))) ? 0 : 1;
+    if (isolated) fixtureOrigin = &origin;
+    if (isFixtureSuite) return verifyFixtures(origin, QDir(args.at(4)), isolated) ? 0 : 1;
+    if (isolated) return checkIsolatedReply(origin, expected.mid(9)) ? 0 : 1;
 
     auto source = sample(QUrl(QStringLiteral("https://qing.cleargrass.com/daily/locate")));
     if (expected == "passthrough") {

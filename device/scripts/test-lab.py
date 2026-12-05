@@ -85,25 +85,40 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if not valid:
             self.send_error(400)
             return
+        if self.server.stalled:
+            self.server.release_stalled.wait(7)
+            return
         if self.server.redirect:
             self.send_response(302)
             self.send_header("Location", "/redirect-target")
             self.end_headers()
             return
+        body = self.server.body if self.path != "/outside-allowlist" else BODY
         self.send_response(200)
-        self.send_header("Content-Length", str(len(BODY)))
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Set-Cookie", "synthetic=fixture")
+        self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write(BODY)
+        try:
+            self.wfile.write(body)
+        except OSError:
+            if not self.server.allow_early_close:
+                raise
 
     def log_message(self, *_args):
         pass
 
 
 @contextlib.contextmanager
-def server(directory, cert, redirect):
+def server(directory, cert, redirect, body=BODY, allow_early_close=False, stalled=False):
     with http.server.HTTPServer(("127.0.0.1", 0), Handler) as instance:
         instance.paths = []
         instance.redirect = redirect
+        instance.body = body
+        instance.allow_early_close = allow_early_close
+        instance.stalled = stalled
+        instance.release_stalled = threading.Event()
         context = ssl.SSLContext(ssl.PROTOCOL_TLSv1_2)
         context.load_cert_chain(str(directory / (cert + ".pem")), str(directory / (cert + ".key")))
         instance.socket = context.wrap_socket(instance.socket, server_side=True)
@@ -112,6 +127,7 @@ def server(directory, cert, redirect):
         try:
             yield instance
         finally:
+            instance.release_stalled.set()
             instance.shutdown()
             thread.join()
 
@@ -156,6 +172,28 @@ def check_observation(preload, opted_in=True):
     print("Exact weather path observation preload={} opted-in={}: pass".format(preload, opted_in))
 
 
+def check_isolated_reply(directory, cert, scenario, body=b'{"code":0,"data":{}}'):
+    with server(directory, cert, scenario == "redirect", body,
+                allow_early_close=scenario == "oversized", stalled=scenario == "timeout") as instance:
+        env = dict(os.environ)
+        env["LD_PRELOAD"] = str(pathlib.Path("libairm-fixture-route.so").resolve())
+        result = subprocess.run(
+            ["./airm-lab", "https://127.0.0.1:{}".format(instance.server_port),
+             str(directory / "ca.pem"), "isolated-" + scenario],
+            env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            universal_newlines=True, timeout=10, check=False,
+        )
+        if result.returncode or result.stderr:
+            raise RuntimeError("Isolated {} exited {}: {}".format(scenario, result.returncode, result.stderr))
+        if scenario.startswith("tls-") or scenario == "abort":
+            paths = []
+        else:
+            paths = ["/outside-allowlist" if scenario == "passthrough" else "/daily/locate"]
+        if instance.paths != paths:
+            raise RuntimeError("Unexpected isolated loopback requests {}".format(instance.paths))
+        print("Isolated fixture reply {}: pass".format(scenario))
+
+
 def check_staging_tls_stall():
     host = "airm-bridge-device-staging.fixture.workers.dev"
     addresses = {entry[4][0] for entry in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)}
@@ -192,6 +230,12 @@ def main():
         check(directory, "valid", "redirect", True)
         for invalid in ("wrong-host", "expired", "self-signed"):
             check(directory, invalid, "tls-" + invalid, True)
+            check_isolated_reply(directory, invalid, "tls-" + invalid)
+        for scenario in ("success", "caller-proxy", "passthrough", "redirect", "abort", "auto-delete", "timeout"):
+            check_isolated_reply(directory, "valid", scenario)
+        check_isolated_reply(directory, "valid", "oversized", b"x" * (1024 * 1024 + 1))
+        check_isolated_reply(directory, "valid", "invalid-body", b"not JSON")
+        check_isolated_reply(directory, "valid", "invalid-envelope", b'{"code":0,"data":[]}')
 
 
 if __name__ == "__main__":

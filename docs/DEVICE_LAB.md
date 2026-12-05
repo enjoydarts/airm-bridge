@@ -1,6 +1,6 @@
 # ARM64 Qt laboratory
 
-The laboratory compiles an independent client and a preload observation library with Qt 5.14.2. The target artifact is ELF64 little-endian AArch64. The ABI ceilings are GLIBC 2.29, GLIBCXX 3.4.28, and CXXABI 1.3.12.
+The laboratory compiles an independent client, a preload observation library, and an isolated fixture reply library with Qt 5.14.2. The target architecture is ELF64 little-endian AArch64. The ABI ceilings are GLIBC 2.29, GLIBCXX 3.4.28, and CXXABI 1.3.12.
 
 The build uses a digest-pinned Ubuntu 18.04 ARM64 base, glibc 2.27, GCC 7, OpenSSL 1.1, and the upstream Qt 5.14.2 source archive checked against its published SHA-256 digest. Ubuntu supplies toolchain packages through its signed package repositories. The container is a development compatibility environment. [Ubuntu 18.04](https://ubuntu.com/18-04) · [Qt 5.14.2 download metadata](https://download.qt.io/archive/qt/5.14/5.14.2/submodules/qtbase-everywhere-src-5.14.2.tar.xz.mirrorlist)
 
@@ -21,14 +21,16 @@ The lab verifies the following.
 
 ## Fixture Worker integration
 
-The integration target runs Miniflare and the ARM64 Qt lab client together on a loopback HTTPS connection. An ephemeral CA signs a certificate for the loopback IP. The Qt client parses all seven public fixture responses and compares their complete JSON contents, content type, and cache control. The search scenario uses a fixture with one matching city. The test runs with and without the observer and checks that loopback calls produce no observation labels. The Qt binaries still come from the Ubuntu 18.04 build. The integration image uses Node.js 24 on Debian Bookworm to host workerd.
+The integration target runs Miniflare and the ARM64 Qt lab client together on a loopback HTTPS connection. An ephemeral CA signs a certificate for the loopback IP. The Qt client compares all seven public fixtures against the complete response JSON, content type, and cache control. The search scenario uses a fixture with one matching city. It exercises direct and isolated delivery, each with and without the observer. The Qt binaries come from the Ubuntu 18.04 build. The integration image uses Node.js 24 on Debian Bookworm to host workerd.
+
+The isolated path is enabled by the independent lab executable. Its interposed `createRequest` returns an application-owned reply through Qt's ordinary GET path. Qt supplies the usual manager association, completion signals, and automatic reply deletion. A separate manager retrieves each fixture using a new HTTPS request and the lab credential. It bypasses application proxies, rejects certificates that fail Qt peer verification, and delivers only the expected JSON envelope and allowlisted response metadata. It caps the response at 1 MiB and the operation at four seconds. On failure the caller sees a Qt error without the upstream response or redirect target. The route library delegates outside the lab opt-in. [Qt network manager](https://doc.qt.io/archives/qt-5.15/qnetworkaccessmanager.html)
 
 ```sh
 docker build --platform linux/arm64 --target fixture-integration -f device/build/Dockerfile -t airm-bridge-fixtures:local .
 docker run --rm --network none --platform linux/arm64 airm-bridge-fixtures:local
 ```
 
-This test covers delivery and parsing. Rendering, rejection of invalid TLS by the stock application's network path, and device rollback require the approved device-validation phase.
+These tests cover fixture delivery, parsing, and the Qt reply lifecycle. Rendering and rollback in the stock application require approved device validation.
 
 ## Standalone staging TLS probe
 

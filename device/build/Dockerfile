@@ -31,7 +31,7 @@ WORKDIR /lab
 COPY device/hook/ ./
 COPY device/scripts/ ./scripts/
 RUN make -j"$BUILD_JOBS"
-CMD ["/bin/sh", "-ec", "python3 scripts/verify-abi.py airm-lab libairm-observe.so airm-staging-tls && python3 scripts/test-loader-bindings.py && python3 scripts/test-lab.py"]
+CMD ["/bin/sh", "-ec", "python3 scripts/verify-abi.py airm-lab libairm-observe.so libairm-fixture-route.so airm-staging-tls && python3 scripts/test-loader-bindings.py && python3 scripts/test-lab.py"]
 
 FROM node:24-bookworm@sha256:ea359ad08a3cc17632a4d77b1b77a48f20650100a131464395a4a2c5be04a300 AS fixture-integration
 WORKDIR /worker
@@ -47,12 +47,12 @@ COPY fixtures/synthetic/ fixtures/synthetic/
 COPY tests/qt-worker.mjs tests/qt-worker.mjs
 RUN npm run build
 
-COPY --from=lab /lab/airm-lab /lab/libairm-observe.so /opt/airm-qt/
+COPY --from=lab /lab/airm-lab /lab/libairm-observe.so /lab/libairm-fixture-route.so /opt/airm-qt/
 COPY --from=lab /opt/qt-5.14.2/lib/libQt5Core.so.5.14.2 /opt/airm-qt/libQt5Core.so.5
 COPY --from=lab /opt/qt-5.14.2/lib/libQt5Network.so.5.14.2 /opt/airm-qt/libQt5Network.so.5
 COPY --from=lab /usr/lib/aarch64-linux-gnu/libssl.so.1.1 /usr/lib/aarch64-linux-gnu/libcrypto.so.1.1 /opt/airm-qt/
 ENV LD_LIBRARY_PATH=/opt/airm-qt
 USER node
-CMD ["node", "tests/qt-worker.mjs", "/opt/airm-qt/airm-lab", "/opt/airm-qt/libairm-observe.so"]
+CMD ["node", "tests/qt-worker.mjs", "/opt/airm-qt/airm-lab", "/opt/airm-qt/libairm-observe.so", "/opt/airm-qt/libairm-fixture-route.so"]
 
 FROM lab AS default
