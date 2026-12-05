@@ -22,3 +22,5 @@ COPYFILE_DISABLE=1 tar --format ustar -C device/one-shot -cf - \
 ```
 
 The harness checks executable path, process name, arguments, and environment against a direct fixture launch. It also checks marker consumption and concurrent starts, refusals for unrelated wrappers and stacked or shared overlays, and preservation of an unrelated mount.
+
+On the hosted Ubuntu runner, the default Docker AppArmor profile blocks the bind mount. CI overrides that profile for the disposable test container on pushes to `main`. The container retains its network, filesystem, capability, and process limits. [Docker AppArmor profiles](https://docs.docker.com/engine/security/apparmor/)
