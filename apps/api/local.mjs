@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { buildDisplayFixtures } from './display-fixtures.mjs';
+import { buildDisplayFixtures } from './display-fixtures.ts';
 import { createLocalWorker, loadFixtures } from './runtime.mjs';
 
 const token = process.env.AIRMBRIDGE_FIXTURE_TOKEN;

@@ -30,6 +30,17 @@ The first command starts both built Workers under local workerd with an in-memor
 
 Both live flags default to `false`. `AIRMBRIDGE_OPEN_METEO_STAGING` enables external forecasts and administrator lookup. `AIRMBRIDGE_DEVICE_LIVE_STAGING` also requires the provider flag and enables the device compatibility API. Confirm data terms and attribution before enabling the provider. [Open-Meteo terms](https://open-meteo.com/en/terms) · [Provider behavior](PROVIDER.md)
 
+## Time-limited fixture staging
+
+Use `staging-fixtures` when a controlled device trial needs the seven synthetic responses over public HTTPS. This mode has its own Worker, `airm-bridge-fixtures-staging`, on `workers.dev` and uses the built-in public fixtures. It has no D1, KV, or upstream provider bindings. It uses a fixed UTC display instant and responses carry `Cache-Control: no-store`.
+
+- Set `AIRMBRIDGE_STAGING_FIXTURES_ORIGIN` to `https://airm-bridge-fixtures-staging.<subdomain>.workers.dev`.
+- Set `AIRMBRIDGE_FIXTURE_STARTED_AT` and `AIRMBRIDGE_FIXTURE_EXPIRES_AT` using UTC timestamps like `2026-12-06T15:58:12.000Z`. Choose a window of at most an hour. The start is inclusive, the expiry exclusive, and the response timestamps are anchored to the start.
+- Generate a fresh hex token from 32 random bytes and set its lowercase SHA-256 digest as the Worker secret `FIXTURE_TOKEN_SHA256`. Compute the digest from the 64 printable token characters without a newline. Supply the independently generated token only as an HTTPS bearer.
+- Validate the package with `npm run cloudflare:check -w apps/api -- --mode staging-fixtures`. Deploy from `apps/api` with `npm exec -- cf deploy --no-provision --mode staging-fixtures --secrets-file <protected-file>`. Keep Preview URLs disabled. Confirm that the correct token yields the synthetic response during the window and HTTP 503 after expiry. Disable the `workers.dev` endpoint when the trial ends.
+
+The [independent Qt probe](DEVICE_LAB.md#standalone-staging-tls-probe) can verify a protected response. Stock app integration is a separate device operation.
+
 ## Production gate
 
 Use `production-web` and `production-device` for the API Workers, with separately provisioned production resources. API custom domain attachment also requires `AIRMBRIDGE_ATTACH_DOMAINS=true`. The `CLOUDFLARE_ENV=production` site build includes the web custom domain. Obtain individual approval for external custom domain or DNS changes and production deployment. The production provider and device flags use the `PRODUCTION` suffix.

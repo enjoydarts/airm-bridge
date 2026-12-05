@@ -26,6 +26,11 @@ jobs:
       - run: npm run check -w apps/web
       - run: npm run test:web-worker
       - run: npm run cloudflare:check -w apps/api -- --mode local-device
+      - run: npm run cloudflare:check -w apps/api -- --mode staging-fixtures
+        env:
+          AIRMBRIDGE_STAGING_FIXTURES_ORIGIN: https://airm-bridge-fixtures-staging.example.workers.dev
+          AIRMBRIDGE_FIXTURE_STARTED_AT: '2026-12-06T15:58:12.000Z'
+          AIRMBRIDGE_FIXTURE_EXPIRES_AT: '2026-12-06T16:58:12.000Z'
   qt-lab:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 20
@@ -39,6 +44,10 @@ jobs:
           docker run --rm --network none --platform linux/arm64
           --add-host airm-bridge-device-staging.fixture.workers.dev:127.0.0.1
           airm-bridge-lab:ci python3 scripts/test-lab.py --staging-tls-stall
+      - run: >-
+          docker run --rm --network none --platform linux/arm64
+          --add-host airm-bridge-fixtures-staging.fixture.workers.dev:127.0.0.1
+          airm-bridge-lab:ci python3 scripts/test-lab.py --staging-fixture-bad-tls
       - name: Check synthetic one-shot startup
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         shell: bash

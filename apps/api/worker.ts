@@ -29,7 +29,7 @@ function json(data: unknown, status = 200, headers?: HeadersInit): Response {
   return new Response(JSON.stringify(data), { status, headers: responseHeaders });
 }
 
-function fail(reason: keyof typeof errors, headers?: HeadersInit): Response {
+export function fixtureError(reason: keyof typeof errors, headers?: HeadersInit): Response {
   const [status, code, desc] = errors[reason];
   return json({ code, desc }, status, headers);
 }
@@ -50,45 +50,49 @@ function isMetric(value: string | null): value is Metric {
   return value === 'weather' || value === 'aqi_us';
 }
 
+export function serveFixtureRequest(request: Request, digest: string | undefined, fixturesForRequest: () => unknown): Response {
+  const url = new URL(request.url);
+  if (!allowedPaths.has(url.pathname)) return fixtureError('route');
+  if (request.method !== 'GET') return fixtureError('method', { Allow: 'GET' });
+
+  if (!digest || !hex256.test(digest)) return fixtureError('config');
+  if (!authorized(request, digest)) return fixtureError('auth', { 'WWW-Authenticate': 'Bearer' });
+  const fixtures = fixtureSet.safeParse(fixturesForRequest());
+  if (!fixtures.success) return fixtureError('config');
+
+  try {
+    decodeURIComponent(url.search);
+  } catch {
+    return fixtureError('query');
+  }
+  const query = url.searchParams;
+  const path = url.pathname as CompatibilityPath;
+  const provider = fixtureProvider(fixtures.data);
+  if (path === '/daily/locate') {
+    return hasKeys(query, []) ? json(provider.locate()) : fixtureError('query');
+  }
+  if (path === '/daily/searchCity') {
+    const name = query.get('name')?.trim();
+    return hasKeys(query, ['name']) && name && name.length <= 128 && !/[\p{Cc}\uFFFD]/u.test(name)
+      ? json(provider.searchCity(name))
+      : fixtureError('query');
+  }
+
+  const forecast = path !== '/daily/weatherNow';
+  if (!hasKeys(query, forecast ? ['city_id', 'metric'] : ['city_id'])) return fixtureError('query');
+  const city = query.get('city_id');
+  if (city === null || !cityIdPattern.test(city)) return fixtureError('query');
+  const metric = query.get('metric');
+  if (forecast && !isMetric(metric)) return fixtureError('query');
+  if (city !== fixtures.data.locate.data.city_id) return fixtureError('city');
+
+  if (!isMetric(metric)) return json(provider.weatherNow());
+  return json(path === '/daily/hourlyForecasts' ? provider.hourly(metric) : provider.daily(metric));
+}
+
 export default {
   fetch(request: Request, env: FixtureBindings): Response {
-    const url = new URL(request.url);
-    if (!allowedPaths.has(url.pathname)) return fail('route');
-    if (request.method !== 'GET') return fail('method', { Allow: 'GET' });
-
-    const digest = env.DEVICE_TOKEN_SHA256;
-    if (env.FIXTURE_MODE !== 'local' || !digest || !hex256.test(digest)) return fail('config');
-    if (!authorized(request, digest)) return fail('auth', { 'WWW-Authenticate': 'Bearer' });
-    const fixtures = fixtureSet.safeParse(env.FIXTURE_DATA);
-    if (!fixtures.success) return fail('config');
-
-    try {
-      decodeURIComponent(url.search);
-    } catch {
-      return fail('query');
-    }
-    const query = url.searchParams;
-    const path = url.pathname as CompatibilityPath;
-    const provider = fixtureProvider(fixtures.data);
-    if (path === '/daily/locate') {
-      return hasKeys(query, []) ? json(provider.locate()) : fail('query');
-    }
-    if (path === '/daily/searchCity') {
-      const name = query.get('name')?.trim();
-      return hasKeys(query, ['name']) && name && name.length <= 128 && !/[\p{Cc}\uFFFD]/u.test(name)
-        ? json(provider.searchCity(name))
-        : fail('query');
-    }
-
-    const forecast = path !== '/daily/weatherNow';
-    if (!hasKeys(query, forecast ? ['city_id', 'metric'] : ['city_id'])) return fail('query');
-    const city = query.get('city_id');
-    if (city === null || !cityIdPattern.test(city)) return fail('query');
-    const metric = query.get('metric');
-    if (forecast && !isMetric(metric)) return fail('query');
-    if (city !== fixtures.data.locate.data.city_id) return fail('city');
-
-    if (!isMetric(metric)) return json(provider.weatherNow());
-    return json(path === '/daily/hourlyForecasts' ? provider.hourly(metric) : provider.daily(metric));
+    const digest = env.FIXTURE_MODE === 'local' ? env.DEVICE_TOKEN_SHA256 : undefined;
+    return serveFixtureRequest(request, digest, () => env.FIXTURE_DATA);
   },
 };

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { buildDisplayFixtures } from '../apps/api/display-fixtures.mjs';
+import { buildDisplayFixtures } from '../apps/api/display-fixtures.ts';
 import { loadFixtures } from '../apps/api/runtime.mjs';
 
 const fixtures = await loadFixtures(fileURLToPath(new URL('../fixtures/synthetic/', import.meta.url)));

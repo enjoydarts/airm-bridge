@@ -1,20 +1,47 @@
 import { bindings, defineConfig } from 'cf/config';
 import { cloudflareTarget } from '../../deployment/cloudflare-target.ts';
+import { stagingFixtureTarget } from '../../deployment/staging-fixtures.ts';
 
 export default defineConfig(({ mode, isPreview }) => {
-  const target = cloudflareTarget(mode, process.env);
   if (isPreview) throw new Error('Use the isolated staging target to preview AirM-Bridge.');
+  const compatibilityDate = '2026-07-30';
+  const compatibilityFlags = ['nodejs_compat'];
+  const observability = { enabled: false, logs: { invocationLogs: false }, traces: { enabled: false } };
+
+  if (mode === 'staging-fixtures') {
+    const fixture = stagingFixtureTarget(process.env);
+    return {
+      worker: {
+        name: fixture.workerName,
+        entrypoint: './staging-fixtures.ts',
+        compatibilityDate,
+        compatibilityFlags,
+        domains: [],
+        workersDev: true,
+        previewUrls: false,
+        observability,
+        env: {
+          FIXTURE_ORIGIN: bindings.text(fixture.origin),
+          FIXTURE_STARTED_AT: bindings.text(fixture.startedAt),
+          FIXTURE_EXPIRES_AT: bindings.text(fixture.expiresAt),
+          FIXTURE_TOKEN_SHA256: bindings.secret(),
+        },
+      },
+    };
+  }
+
+  const target = cloudflareTarget(mode, process.env);
 
   return {
     worker: {
       name: target.workerName,
       entrypoint: './edge-worker.ts',
-      compatibilityDate: '2026-07-30',
-      compatibilityFlags: ['nodejs_compat'],
+      compatibilityDate,
+      compatibilityFlags,
       domains: target.role === 'device' ? target.domains : [],
       workersDev: target.workersDev,
       previewUrls: false,
-      observability: { enabled: false, logs: { invocationLogs: false }, traces: { enabled: false } },
+      observability,
       env: {
         MODE: bindings.text(target.role),
         ORIGIN: bindings.text(target.origin),

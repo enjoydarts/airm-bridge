@@ -111,8 +111,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 
 @contextlib.contextmanager
-def server(directory, cert, redirect, body=BODY, allow_early_close=False, stalled=False):
-    with http.server.HTTPServer(("127.0.0.1", 0), Handler) as instance:
+def server(directory, cert, redirect, body=BODY, allow_early_close=False, stalled=False, port=0):
+    with http.server.HTTPServer(("127.0.0.1", port), Handler) as instance:
         instance.paths = []
         instance.redirect = redirect
         instance.body = body
@@ -194,11 +194,15 @@ def check_isolated_reply(directory, cert, scenario, body=b'{"code":0,"data":{}}'
         print("Isolated fixture reply {}: pass".format(scenario))
 
 
-def check_staging_tls_stall():
-    host = "airm-bridge-device-staging.fixture.workers.dev"
+def require_loopback(host):
     addresses = {entry[4][0] for entry in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)}
     if addresses != {"127.0.0.1"}:
         raise RuntimeError("The synthetic staging host must resolve only to loopback")
+
+
+def check_staging_tls_stall():
+    host = "airm-bridge-device-staging.fixture.workers.dev"
+    require_loopback(host)
     env = dict(os.environ)
     env.pop("LD_PRELOAD", None)
     with socket.socket() as listener:
@@ -216,10 +220,53 @@ def check_staging_tls_stall():
     print("Stalled TLS handshake remains unverified")
 
 
+def check_staging_fixture_arguments():
+    origin = "https://airm-bridge-fixtures-staging.fixture.workers.dev"
+    other = "https://airm-bridge-fixtures-staging.other.workers.dev"
+    token = "b" * 64
+    cases = [
+        ("https://api.airm-bridge.com", origin + "\n" + token + "\n", "invalid_origin"),
+        (origin + "/daily/locate", origin + "\n" + token + "\n", "invalid_origin"),
+        (origin, other + "\n" + token + "\n", "invalid_fixture_credential"),
+        (origin, origin + "\n" + token[:-1] + "\n", "invalid_fixture_credential"),
+        (origin, origin + "\n" + token + "\nextra\n", "invalid_fixture_credential"),
+        (origin, origin + "\n" + "b" * 400 + "\n", "invalid_fixture_credential"),
+    ]
+    for url, stdin, status in cases:
+        result = subprocess.run(["./airm-staging-tls", "--fixture", url], input=stdin,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                universal_newlines=True, timeout=4, check=False)
+        expected = "result=error security=not_attempted category={} status=0\n".format(status)
+        if result.returncode != 1 or result.stderr or result.stdout != expected:
+            raise RuntimeError("Unexpected result for isolated fixture probe argument case " + status)
+    print("The protected fixture probe rejects invalid origins and unbound credentials before opening a connection")
+
+
+def check_staging_fixture_bad_tls():
+    host = "airm-bridge-fixtures-staging.fixture.workers.dev"
+    require_loopback(host)
+    origin = "https://" + host
+    env = dict(os.environ)
+    env.pop("LD_PRELOAD", None)
+    with tempfile.TemporaryDirectory() as temporary:
+        directory = pathlib.Path(temporary)
+        certificates(directory)
+        with server(directory, "self-signed", False, port=443) as instance:
+            result = subprocess.run(["./airm-staging-tls", "--fixture", origin],
+                                    input=origin + "\n" + "b" * 64 + "\n", env=env,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                    universal_newlines=True, timeout=10, check=False)
+            expected = "result=error security=failed category=tls_failure status=0\n"
+            if result.returncode != 1 or result.stderr or result.stdout != expected or instance.paths:
+                raise RuntimeError("A certificate failure must precede the fixture HTTP request")
+    print("An untrusted staging certificate stops the fixture request before HTTP authentication")
+
+
 def main():
     check_observation(False)
     check_observation(True)
     check_observation(True, opted_in=False)
+    check_staging_fixture_arguments()
     with tempfile.TemporaryDirectory() as temporary:
         directory = pathlib.Path(temporary)
         certificates(directory)
@@ -241,5 +288,7 @@ def main():
 if __name__ == "__main__":
     if sys.argv[1:] == ["--staging-tls-stall"]:
         check_staging_tls_stall()
+    elif sys.argv[1:] == ["--staging-fixture-bad-tls"]:
+        check_staging_fixture_bad_tls()
     else:
         main()
