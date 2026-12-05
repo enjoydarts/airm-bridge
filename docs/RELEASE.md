@@ -1,6 +1,6 @@
 # Device release staging
 
-The release lifecycle stages artifacts under the managed directory in a supplied filesystem root. It verifies the model, firmware, stock application digest, manifest digest and complete artifact list before publishing a disabled selector. Releases are published atomically. Rollback verifies the saved prior release and current stock digest. Uninstall removes owned artifacts and preserves unowned content. The disabled selector is currently local test state.
+The release lifecycle stages artifacts under the managed directory in a supplied filesystem root. The operator confirms the model. Install and rollback verify the firmware version in `oem/etc/os-release` inside the supplied root, the stock application digest, the manifest digest, and the declared artifacts. They publish a disabled selector atomically. Uninstall removes owned artifacts and preserves unowned content, including when an OTA has changed the stock firmware. The disabled selector is currently local test state.
 
 ## Prepare and verify a signed bundle
 
@@ -24,7 +24,7 @@ Run the lifecycle tests with a fake device root on your development machine.
 node --test tests/device-release.test.mjs
 ```
 
-To exercise the CLI against a disposable fake root, generate a manifest with the model, firmware, stock and artifact digests below. Supply its independently verified SHA-256 digest to the installer. The optional agent uses a separate `artifact` line. See the test file for complete fixture construction.
+To exercise the CLI against a disposable fake root, create a regular `oem/etc/os-release` file with `CLEARGRASS_VERSION=4.5.6_0175` and mode `0644`. The installer accepts the stock quoted value and the device's root-owned, root-group-writable file. It rejects missing, ambiguous, and unsupported version metadata before creating staging directories. Generate a manifest with the model, firmware, stock and artifact digests below. Supply its independently verified SHA-256 digest to the installer. The optional agent uses a separate `artifact` line. See the test file for complete fixture construction.
 
 ```text
 airm-bridge-release-v1

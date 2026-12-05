@@ -1,6 +1,6 @@
 #!/bin/sh
 # Stage AirM-Bridge artifacts only. The caller supplies independently verified
-# release metadata and observed device identity, and keeps startup disabled.
+# release metadata and the operator-confirmed model. Startup stays disabled.
 set -eu
 umask 077
 LC_ALL=C
@@ -104,7 +104,33 @@ read_manifest() {
     [ -n "$hook_digest" ] || fail 'Missing libairm-observe.so artifact'
 }
 
-verify_stock() {
+verify_firmware() {
+    plain_dir "$root/oem" && plain_dir "$root/oem/etc" && plain_file "$firmware_path" \
+        || fail 'Invalid stock firmware metadata path'
+    firmware_info=$(stat -c '%u:%g:%a:%s' "$firmware_path" 2>/dev/null ||
+        stat -f '%u:%g:%Lp:%z' "$firmware_path" 2>/dev/null) || fail 'Unable to inspect stock firmware metadata'
+    case ${firmware_info%:*} in
+        "$owner":*:[0-7][0145][0145]|0:0:[0-7][0-7][0145]) ;;
+        *) fail 'Unsafe stock firmware metadata ownership or mode' ;;
+    esac
+    firmware_size=${firmware_info##*:}
+    [ "$firmware_size" -gt 0 ] && [ "$firmware_size" -le 4096 ] \
+        || fail 'Invalid stock firmware metadata size'
+    text_size=$(tr -d '\000' < "$firmware_path" | wc -c)
+    [ "$text_size" -eq "$firmware_size" ] || fail 'Invalid stock firmware metadata contents'
+
+    # Parse the firmware field as data. Never source the vendor's release file.
+    awk -v version="$firmware" '
+        /^CLEARGRASS_VERSION=/ {
+            count++
+            if ($0 == "CLEARGRASS_VERSION=" version || $0 == "CLEARGRASS_VERSION=\"" version "\"") matches++
+        }
+        END { exit !(count == 1 && matches == 1) }
+    ' "$firmware_path" || fail 'Unsupported or ambiguous stock firmware version'
+}
+
+verify_device() {
+    verify_firmware
     plain_dir "$root/oem" && plain_dir "$root/oem/bin" && plain_file "$stock" \
         || fail 'Invalid stock application path'
     expect_digest "$stock" "$stock_digest" 'Stock application digest mismatch'
@@ -126,7 +152,7 @@ copy_artifact() {
 verify_release() {
     private_dir "$1" && private_file "$1/manifest" 600 || fail 'Invalid stored release directory'
     read_pinned_manifest "$1/manifest" "$2"
-    verify_stock
+    verify_device
     private_dir "$1/lib" && private_file "$1/lib/libairm-observe.so" 600 \
         || fail 'Invalid stored library permissions or path'
     expect_digest "$1/lib/libairm-observe.so" "$hook_digest" 'Artifact digest mismatch'
@@ -245,7 +271,7 @@ install_release() {
     plain_file "$bundle/manifest" && cp "$bundle/manifest" "$stage/manifest" \
         && chmod 600 "$stage/manifest" || fail 'Unable to stage release manifest'
     read_pinned_manifest "$stage/manifest" "$pin"
-    verify_stock
+    verify_device
     copy_artifact libairm-observe.so "$stage/lib/libairm-observe.so" 600 "$hook_digest"
     if [ -n "$agent_digest" ]; then
         mkdir "$stage/bin" || fail 'Unable to stage agent directory'
@@ -264,7 +290,7 @@ install_release() {
     fi
 
     if [ "$pin" != "$current" ]; then
-        verify_stock
+        verify_device
         publish_state "$pin" "$current"
         previous=$current
         current=$pin
@@ -277,7 +303,7 @@ rollback_release() {
     [ -n "$previous" ] || fail 'No previous release'
     private_dir "$releases" || fail 'Invalid releases directory'
     verify_release "$releases/$previous" "$previous"
-    verify_stock
+    verify_device
     publish_state "$previous" "$current"
 }
 
@@ -321,6 +347,7 @@ releases=$managed/releases
 layout=$managed/.layout
 state=$managed/state
 stock=$root/oem/bin/QingSnow2App
+firmware_path=$root/oem/etc/os-release
 lock=$managed/.lock
 stage=$lock/stage
 created_managed=no
@@ -330,6 +357,8 @@ prune_managed=no
 if [ "$action" != uninstall ]; then
     [ "$3" = CGS2 ] || fail 'Unsupported device model'
     [ "$4" = 4.5.6_0175 ] || fail 'Unsupported firmware'
+    firmware=$4
+    verify_firmware
 fi
 if [ "$action" = install ]; then
     pin=$6

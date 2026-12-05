@@ -28,17 +28,20 @@ function setup(t, name = 'device') {
   t.after(() => rmSync(workspace, { recursive: true, force: true }));
   const root = join(workspace, name);
   const stockFile = join(root, 'oem/bin/QingSnow2App');
+  const firmwareFile = join(root, 'oem/etc/os-release');
   const config = join(root, 'userdata/etc/setting.ini');
   const watchdog = join(root, 'oem/bin/watchdog.sh');
   const ota = join(root, 'userdata/etc/ota-state');
   mkdirSync(join(root, 'oem/bin'), { recursive: true });
+  mkdirSync(join(root, 'oem/etc'), { recursive: true });
   mkdirSync(join(root, 'userdata/etc'), { recursive: true });
   writeFileSync(stockFile, stock);
+  writeFileSync(firmwareFile, `ID=synthetic-cgs2\nCLEARGRASS_VERSION=${firmware}\n`, { mode: 0o644 });
   writeFileSync(config, 'private test setting');
   writeFileSync(watchdog, 'stock watchdog');
   writeFileSync(ota, 'stock OTA metadata');
   return {
-    workspace, root, stockFile, config, watchdog, ota,
+    workspace, root, stockFile, firmwareFile, config, watchdog, ota,
     managed: join(root, 'userdata/custom/airm-bridge'),
   };
 }
@@ -243,6 +246,38 @@ test('rejects unknown model, firmware, and stock binary', (t) => {
   assert.equal(existsSync(device.managed), false);
 });
 
+test('checks stock firmware metadata before staging, even when the stock application hash matches', (t) => {
+  const device = setup(t);
+  const release = bundle(device.workspace, 'first');
+  for (const metadata of [
+    'CLEARGRASS_VERSION=4.5.7_0175\n',
+    `CLEARGRASS_VERSION=${firmware}\nCLEARGRASS_VERSION=4.5.7_0175\n`,
+    `CLEARGRASS_VERSION=${firmware}\nCLEARGRASS_VERSION=${firmware}\n`,
+    'ID=missing-version\n',
+    `CLEARGRASS_VERSION=${firmware}\u0000unknown\n`,
+    `CLEARGRASS_VERSION=${firmware}\n${'x'.repeat(4096)}\n`,
+  ]) {
+    writeFileSync(device.firmwareFile, metadata);
+    failure(install(device, release), /firmware metadata|firmware version/);
+    assert.equal(existsSync(join(device.root, 'userdata/custom')), false);
+  }
+  rmSync(device.firmwareFile);
+  failure(install(device, release), /firmware metadata/);
+  const external = join(device.workspace, 'outside-release');
+  const quotedRelease = `ID=synthetic-cgs2\nCLEARGRASS_VERSION="${firmware}"\n`;
+  writeFileSync(external, quotedRelease);
+  symlinkSync(external, device.firmwareFile);
+  failure(install(device, release), /firmware metadata/);
+  assert.equal(readFileSync(external, 'utf8'), quotedRelease);
+  rmSync(device.firmwareFile);
+  writeFileSync(device.firmwareFile, quotedRelease, { mode: 0o666 });
+  chmodSync(device.firmwareFile, 0o666);
+  failure(install(device, release), /firmware metadata/);
+  chmodSync(device.firmwareFile, process.getuid?.() === 0 && process.getgid?.() === 0 ? 0o664 : 0o644);
+  success(install(device, release));
+  assertState(device, release);
+});
+
 test('resolves device and bundle paths without silently dropping a trailing newline', (t) => {
   const device = setup(t, 'device\n');
   const release = bundle(device.workspace, 'bundle\n');
@@ -309,6 +344,24 @@ test('refuses rollback when the saved release or current stock has changed', (t)
   writeFileSync(join(device.managed, 'releases', first.digest, 'lib', hook), 'changed release');
   failure(run('rollback', device.root, model, firmware), /Artifact digest mismatch/);
   assertState(device, second, first.digest);
+});
+
+test('refuses rollback after a firmware-only update and keeps uninstall available', (t) => {
+  const device = setup(t);
+  const first = bundle(device.workspace, 'first');
+  const second = bundle(device.workspace, 'second');
+  success(install(device, first));
+  success(install(device, second));
+  const nextFirmware = 'CLEARGRASS_VERSION="4.5.7_0175"\n';
+  writeFileSync(device.firmwareFile, nextFirmware);
+  failure(run('rollback', device.root, model, firmware), /firmware version/);
+  assertState(device, second, first.digest);
+  assert.equal(readFileSync(device.stockFile, 'utf8'), stock);
+  success(run('uninstall', device.root));
+  assert.equal(existsSync(device.managed), false);
+  assert.equal(readFileSync(device.firmwareFile, 'utf8'), nextFirmware);
+  assert.equal(readFileSync(device.stockFile, 'utf8'), stock);
+  assert.equal(readFileSync(device.ota, 'utf8'), 'stock OTA metadata');
 });
 
 test('keeps a held lock and refuses symlinked bundle and managed paths', (t) => {
