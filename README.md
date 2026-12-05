@@ -1,6 +1,6 @@
 # AirM-Bridge
 
-AirM-Bridge is an unofficial, early-stage weather and air-quality project for the Qingping Air Monitor 2 (CGS2). The initial device candidate is firmware `4.5.6_0175`. The project domain is `airm-bridge.com` and the planned device API origin is `https://api.airm-bridge.com`.
+AirM-Bridge is an unofficial, early-stage weather and air-quality project for the Qingping Air Monitor 2 (CGS2). The initial device candidate is firmware `4.5.6_0175`. The production management console is hosted at `https://airm-bridge.com`. The production device API is hosted at `https://api.airm-bridge.com` and live device use remains disabled pending the device verification gates.
 
 The repository provides a local fixture API, an Open-Meteo adapter, a SvelteKit management console, and an ARM64 Qt lab. Development and deployment gates are listed in the [roadmap](ROADMAP.md).
 

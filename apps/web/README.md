@@ -1,6 +1,6 @@
 # Web administration
 
-The SvelteKit console manages devices, credentials, and saved locations. It uses a same-origin proxy for the management Worker. `airm-bridge.com` is the planned production origin.
+The SvelteKit console manages devices, credentials, and saved locations. It uses a same-origin proxy for the management Worker. The production console is hosted at `https://airm-bridge.com` and requires an administrator credential.
 
 ```sh
 npm run check -w apps/web
