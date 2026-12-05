@@ -1,0 +1,227 @@
+from contextlib import contextmanager
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import unittest
+
+
+ROOT = Path("/tmp/airm-one-shot-fixture")
+TARGET = ROOT / "app"
+WRAPPER = ROOT / "wrapper"
+REFERENCE = ROOT / "original"
+MARKER = ROOT / "activate"
+ALIAS = ROOT / "alias"
+ARGS = ["original argv zero", "one two", "", "--flag"]
+ENV = {"FIXTURE_VALUE": "one two", "FIXTURE_EMPTY": ""}
+BASELINE = (
+    "exe=/tmp/airm-one-shot-fixture/app\n"
+    "comm=app\n"
+    "argv=original argv zero\n"
+    "argv=one two\n"
+    "argv=\n"
+    "argv=--flag\n"
+    "env=FIXTURE_VALUE=one two\n"
+    "env=FIXTURE_EMPTY=\n"
+)
+ACTIVE = BASELINE + "env=AIRM_SYNTHETIC_ONESHOT=1\n"
+
+
+def mountinfo():
+    return [line.split() for line in Path("/proc/self/mountinfo").read_text().splitlines()]
+
+
+def target_mount_count():
+    return sum(record[4] == str(TARGET) for record in mountinfo())
+
+
+def require_isolation():
+    if not (sys.platform == "linux" and os.uname().machine == "aarch64"
+            and os.geteuid() == 0 and Path("/.dockerenv").exists()):
+        raise SystemExit("Run this harness in the documented Linux ARM64 Docker container.")
+
+    records = mountinfo()
+    root = [record for record in records if record[4] == "/"]
+    temp = [record for record in records if record[4] == "/tmp"]
+    interfaces = [flags.parent.name for flags in Path("/sys/class/net").glob("*/flags")
+                  if int(flags.read_text(), 16) & 1]
+    if not (len(root) == 1 and "ro" in root[0][5].split(",")
+            and len(temp) == 1 and temp[0][6:8] == ["-", "tmpfs"]
+            and interfaces == ["lo"]):
+        raise SystemExit("Use a read-only container with a private /tmp tmpfs and no network.")
+
+
+@contextmanager
+def overlay(source=WRAPPER, target=TARGET):
+    previous = sum(record[4] == str(target) for record in mountinfo())
+    subprocess.run(["mount", "--bind", str(source), str(target)], check=True, timeout=5)
+    try:
+        yield
+    finally:
+        if sum(record[4] == str(target) for record in mountinfo()) > previous:
+            subprocess.run(["umount", str(target)], check=True, timeout=5)
+
+
+def invoke(path=TARGET, environment=ENV):
+    return subprocess.run(
+        ARGS, executable=str(path), env=environment, universal_newlines=True,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=5,
+    )
+
+
+def arm(contents="activate\n"):
+    with os.fdopen(os.open(str(MARKER), os.O_CREAT | os.O_WRONLY | os.O_EXCL, 0o600), "w") as marker:
+        marker.write(contents)
+
+
+class OneShotIntegration(unittest.TestCase):
+    def setUp(self):
+        ROOT.mkdir(mode=0o700)
+        self.addCleanup(shutil.rmtree, str(ROOT))
+        shutil.copy2("fixture-app", str(REFERENCE))
+        shutil.copy2("one-shot-fixture", str(WRAPPER))
+        os.link(str(REFERENCE), str(TARGET))
+
+    def assertLaunch(self, expected=BASELINE, environment=ENV):
+        launched = invoke(environment=environment)
+        self.assertEqual(launched.returncode, 0, launched.stderr)
+        self.assertEqual(launched.stderr, "")
+        self.assertEqual(launched.stdout, expected)
+
+    def assertRefused(self, path=TARGET):
+        launched = invoke(path)
+        self.assertNotEqual(launched.returncode, 0)
+        self.assertEqual(launched.stdout, "")
+
+    def test_normal_launch(self):
+        self.assertLaunch()
+
+    def test_absent_marker_detaches_and_preserves_startup(self):
+        with overlay():
+            self.assertLaunch()
+            self.assertEqual(target_mount_count(), 0)
+        self.assertLaunch()
+
+    def test_valid_marker_is_used_once(self):
+        arm()
+        with overlay():
+            self.assertLaunch(ACTIVE)
+            self.assertEqual(target_mount_count(), 0)
+        self.assertFalse(MARKER.exists())
+        self.assertLaunch()
+        with overlay():
+            self.assertLaunch()
+
+    def test_invalid_marker_uses_original_environment(self):
+        arm("different\n")
+        with overlay():
+            self.assertLaunch()
+            self.assertEqual(target_mount_count(), 0)
+
+    def test_symlink_marker_is_ignored(self):
+        ALIAS.write_text("activate\n")
+        ALIAS.chmod(0o600)
+        MARKER.symlink_to(ALIAS)
+        with overlay():
+            self.assertLaunch()
+            self.assertEqual(target_mount_count(), 0)
+        self.assertTrue(MARKER.is_symlink())
+        self.assertEqual(ALIAS.read_text(), "activate\n")
+
+    def test_inherited_indicator_is_left_unchanged(self):
+        arm()
+        environment = dict(ENV, AIRM_SYNTHETIC_ONESHOT="inherited")
+        with overlay():
+            self.assertLaunch(BASELINE + "env=AIRM_SYNTHETIC_ONESHOT=inherited\n", environment)
+            self.assertEqual(target_mount_count(), 0)
+        self.assertFalse(MARKER.exists())
+
+    def test_unrecognized_candidate_runs_without_indicator(self):
+        TARGET.unlink()
+        shutil.copy2("fixture-app", str(TARGET))
+        arm()
+        with overlay():
+            self.assertLaunch()
+            self.assertEqual(target_mount_count(), 0)
+        self.assertFalse(MARKER.exists())
+
+    def test_alternate_launch_path_preserves_overlay_and_marker(self):
+        ALIAS.symlink_to(TARGET)
+        arm()
+        with overlay():
+            self.assertRefused(WRAPPER)
+            self.assertRefused(ALIAS)
+            self.assertEqual(target_mount_count(), 1)
+            self.assertTrue(MARKER.exists())
+            self.assertLaunch(ACTIVE)
+
+    def test_unmounted_wrapper_cannot_relaunch_itself(self):
+        TARGET.unlink()
+        os.link(str(WRAPPER), str(TARGET))
+        arm()
+        self.assertRefused()
+        self.assertTrue(MARKER.exists())
+
+    def test_stacked_mounts_are_left_in_place(self):
+        arm()
+        with overlay(REFERENCE), overlay():
+            self.assertRefused()
+            self.assertEqual(target_mount_count(), 2)
+            self.assertTrue(MARKER.exists())
+        self.assertLaunch()
+
+    def test_shared_overlay_is_left_in_place(self):
+        arm()
+        with overlay():
+            subprocess.run(["mount", "--make-shared", str(TARGET)], check=True, timeout=5)
+            self.assertRefused()
+            self.assertEqual(target_mount_count(), 1)
+            self.assertTrue(MARKER.exists())
+
+    def test_unrelated_path_keeps_its_mount(self):
+        ALIAS.touch()
+        with overlay(REFERENCE, ALIAS):
+            with overlay():
+                self.assertLaunch()
+                self.assertEqual(target_mount_count(), 0)
+                self.assertTrue(any(record[4] == str(ALIAS) for record in mountinfo()))
+
+    def test_unrecognized_wrapper_inode_is_refused(self):
+        shutil.copy2("one-shot-fixture", str(ALIAS))
+        arm()
+        with overlay(ALIAS):
+            self.assertRefused()
+            self.assertEqual(target_mount_count(), 1)
+            self.assertTrue(MARKER.exists())
+
+    def test_concurrent_invocations_activate_at_most_once(self):
+        arm()
+        with overlay():
+            children = []
+            try:
+                for _ in range(12):
+                    children.append(subprocess.Popen(
+                        ARGS, executable=str(TARGET), env=ENV, universal_newlines=True,
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                    ))
+                outputs = []
+                for child in children:
+                    output, errors = child.communicate(timeout=5)
+                    self.assertEqual(child.returncode, 0, errors)
+                    self.assertEqual(errors, "")
+                    outputs.append(output)
+                self.assertCountEqual(outputs, [ACTIVE] + [BASELINE] * 11)
+            finally:
+                for child in children:
+                    if child.poll() is None:
+                        child.kill()
+                    child.wait(timeout=5)
+                    child.stdout.close()
+                    child.stderr.close()
+            self.assertEqual(target_mount_count(), 0)
+
+
+if __name__ == "__main__":
+    require_isolation()
+    unittest.main(verbosity=2)
