@@ -109,6 +109,52 @@ class OneShotIntegration(unittest.TestCase):
     def test_normal_launch(self):
         self.assertLaunch()
 
+    def test_fixture_cache_writes_stay_in_child_mount_namespace(self):
+        cache = ROOT / "weather-cache"
+        cache.mkdir()
+        (cache / "current").write_text("normal weather\n")
+        (cache / "settings").write_text("normal settings\n")
+        staged = ROOT / "fixture-cache"
+        shutil.copytree(str(cache), str(staged))
+
+        child_source = (
+            "import sys\n"
+            "from pathlib import Path\n"
+            "import subprocess\n"
+            "cache, staged = (Path(arg) for arg in sys.argv[1:])\n"
+            "subprocess.run(['mount', '--bind', str(staged), str(cache)], check=True, timeout=5)\n"
+            "assert (cache / 'current').read_text() == 'normal weather\\n'\n"
+            "(cache / 'current').write_text('fixture weather\\n')\n"
+            "(cache / 'supplemental').write_text('fixture only\\n')\n"
+            "(cache / 'settings').unlink()\n"
+            "print('written', flush=True)\n"
+            "assert input() == 'checked'\n"
+        )
+        command = ["unshare", "--mount", "--propagation", "private", sys.executable,
+                   "-c", child_source, str(cache), str(staged)]
+
+        def check_original_cache():
+            self.assertEqual((cache / "current").read_text(), "normal weather\n")
+            self.assertEqual((cache / "settings").read_text(), "normal settings\n")
+            self.assertFalse((cache / "supplemental").exists())
+            self.assertFalse(any(record[4] == str(cache) for record in mountinfo()))
+
+        with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, universal_newlines=True) as child:
+            try:
+                self.assertEqual(ready(child), "written\n")
+                check_original_cache()
+                self.assertEqual((staged / "current").read_text(), "fixture weather\n")
+                self.assertEqual((staged / "supplemental").read_text(), "fixture only\n")
+                self.assertFalse((staged / "settings").exists())
+                _, errors = child.communicate(input="checked\n", timeout=5)
+                self.assertEqual(child.returncode, 0, errors)
+            finally:
+                if child.poll() is None:
+                    child.kill()
+                    child.communicate(timeout=5)
+        check_original_cache()
+
     def test_absent_marker_detaches_and_preserves_startup(self):
         with overlay():
             self.assertLaunch()
