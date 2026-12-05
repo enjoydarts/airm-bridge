@@ -66,10 +66,10 @@ def overlay(source=WRAPPER, target=TARGET):
             subprocess.run(["umount", str(target)], check=True, timeout=5)
 
 
-def invoke(path=TARGET, environment=ENV):
+def invoke(path=TARGET, environment=ENV, pass_fds=(), stdout=subprocess.PIPE):
     return subprocess.run(
         ARGS, executable=str(path), env=environment, universal_newlines=True,
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=5,
+        pass_fds=pass_fds, stdout=stdout, stderr=subprocess.PIPE, timeout=5,
     )
 
 
@@ -96,8 +96,8 @@ class OneShotIntegration(unittest.TestCase):
         shutil.copy2("one-shot-fixture", str(WRAPPER))
         os.link(str(REFERENCE), str(TARGET))
 
-    def assertLaunch(self, expected=BASELINE, environment=ENV):
-        launched = invoke(environment=environment)
+    def assertLaunch(self, expected=BASELINE, environment=ENV, pass_fds=()):
+        launched = invoke(environment=environment, pass_fds=pass_fds)
         self.assertEqual(launched.returncode, 0, launched.stderr)
         self.assertEqual(launched.stderr, "")
         self.assertEqual(launched.stdout, expected)
@@ -109,6 +109,36 @@ class OneShotIntegration(unittest.TestCase):
 
     def test_normal_launch(self):
         self.assertLaunch()
+
+    def test_preopened_cache_file_and_directory_reach_original_after_private_mount(self):
+        cache = ROOT / "weather-cache"
+        cache.mkdir()
+        (cache / "current").write_text("stock")
+        staged = ROOT / "staged-cache"
+        staged.mkdir()
+        (staged / "current").write_text("trial")
+        file_fd = os.open(str(cache / "current"), os.O_WRONLY)
+        self.addCleanup(os.close, file_fd)
+        directory_fd = os.open(str(cache), os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, directory_fd)
+        child_code = (
+            "import os, subprocess, sys\n"
+            "from pathlib import Path\n"
+            "cache, staged, file_fd, directory_fd = sys.argv[1:]\n"
+            "subprocess.run(['mount', '--bind', staged, cache], check=True, timeout=5)\n"
+            "assert (Path(cache) / 'current').read_text() == 'trial'\n"
+            "assert os.write(int(file_fd), b'write') == 5\n"
+            "with os.fdopen(os.open('entry', os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600,\n"
+            "                       dir_fd=int(directory_fd)), 'w') as entry:\n"
+            "    entry.write('original directory')\n"
+            "assert not (Path(cache) / 'entry').exists()\n"
+        )
+        subprocess.run(["unshare", "--mount", "--propagation", "private", sys.executable,
+                        "-c", child_code, str(cache), str(staged), str(file_fd), str(directory_fd)],
+                       pass_fds=(file_fd, directory_fd), timeout=5, check=True)
+        self.assertEqual((cache / "current").read_text(), "write")
+        self.assertEqual((cache / "entry").read_text(), "original directory")
+        self.assertEqual((staged / "current").read_text(), "trial")
 
     def test_fixture_cache_writes_stay_in_child_mount_namespace(self):
         userdata = ROOT / "userdata"
@@ -195,6 +225,42 @@ class OneShotIntegration(unittest.TestCase):
         self.assertLaunch()
         with overlay():
             self.assertLaunch()
+
+    def test_inherited_writable_file_or_directory_disables_activation(self):
+        cache = ROOT / "cache"
+        cache.write_text("original")
+        for source, flags in ((cache, os.O_WRONLY), (cache, os.O_RDWR),
+                              (ROOT, os.O_RDONLY | os.O_DIRECTORY), (ROOT, os.O_PATH)):
+            with self.subTest(source=source.name, flags=flags):
+                fd = os.open(str(source), flags)
+                try:
+                    arm()
+                    with overlay():
+                        self.assertLaunch(pass_fds=(fd,))
+                        self.assertEqual(target_mount_count(), 0)
+                    self.assertFalse(MARKER.exists())
+                finally:
+                    os.close(fd)
+        self.assertEqual(cache.read_text(), "original")
+
+    def test_inherited_read_only_regular_file_allows_activation(self):
+        with REFERENCE.open("rb") as source:
+            arm()
+            with overlay():
+                self.assertLaunch(ACTIVE, pass_fds=(source.fileno(),))
+            self.assertFalse(MARKER.exists())
+
+    def test_writable_stdout_uses_normal_launch_and_keeps_output(self):
+        output = ROOT / "output"
+        with output.open("w") as redirected:
+            arm()
+            with overlay():
+                launched = invoke(stdout=redirected)
+                self.assertEqual(launched.returncode, 0, launched.stderr)
+                self.assertEqual(launched.stderr, "")
+                self.assertEqual(target_mount_count(), 0)
+        self.assertFalse(MARKER.exists())
+        self.assertEqual(output.read_text(), BASELINE)
 
     def test_invalid_marker_uses_original_environment(self):
         arm("different\n")

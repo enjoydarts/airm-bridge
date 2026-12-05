@@ -1,6 +1,8 @@
 #define _GNU_SOURCE
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -154,6 +156,50 @@ static bool consume_marker(int root) {
     return unlinkat(root, marker_name, 0) == 0 && deadline != 0;
 }
 
+static bool trial_descriptors_are_safe(void) {
+    DIR *descriptors = opendir("/proc/self/fd");
+    if (descriptors == NULL) {
+        return false;
+    }
+    bool complete = false;
+    for (;;) {
+        errno = 0;
+        struct dirent *entry = readdir(descriptors);
+        if (entry == NULL) {
+            complete = errno == 0;
+            break;
+        }
+        if (entry->d_name[0] == '.') {
+            continue;
+        }
+        char *end;
+        long number = strtol(entry->d_name, &end, 10);
+        if (*end != '\0' || number < 0 || number > INT_MAX) {
+            break;
+        }
+        int fd = (int)number;
+        int flags = fcntl(fd, F_GETFD);
+        if (flags < 0) {
+            break;
+        }
+        if ((flags & FD_CLOEXEC) != 0) {
+            continue;
+        }
+        struct stat status;
+        if (fstat(fd, &status) != 0 || S_ISDIR(status.st_mode)) {
+            break;
+        }
+        if (S_ISREG(status.st_mode)) {
+            int access = fcntl(fd, F_GETFL);
+            if (access < 0 || (access & O_ACCMODE) != O_RDONLY) {
+                break;
+            }
+        }
+    }
+    closedir(descriptors);
+    return complete;
+}
+
 static char **activated_environment(void) {
     if (getenv("AIRM_SYNTHETIC_ONESHOT") != NULL) {
         return NULL;
@@ -296,7 +342,8 @@ int main(int argc, char *argv[]) {
         struct stat reference;
         unsigned reference_id;
         if (read_fixture_file(root, "original", &reference, &reference_id) &&
-            reference_id == root_id && same_inode(&original, &reference)) {
+            reference_id == root_id && same_inode(&original, &reference) &&
+            trial_descriptors_are_safe()) {
             char **environment = activated_environment();
             if (environment != NULL) {
                 execve(target_path, argv, environment);
