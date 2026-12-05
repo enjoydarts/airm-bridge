@@ -2,7 +2,7 @@
   import { onMount, tick } from 'svelte';
   import { useLanguage, type Localized } from '#lib/i18n.js';
   import {
-    consoleError, formatTime, isStatus, management, type LocationInput, type Place, type SavedLocation,
+    consoleError, downloadJson, formatTime, isStatus, management, type LocationInput, type Place, type SavedLocation,
   } from '#lib/management.js';
 
   type Field = 'label' | 'latitude' | 'longitude' | 'timezone';
@@ -208,7 +208,7 @@
       deleteStatus = ['Location deleted.', '地点を削除しました。'];
     } catch (error) {
       deleteProblem = isStatus(error, 409)
-        ? ['This location is assigned to a device. Assign a different location before deleting it.', 'この地点はデバイスに割り当てられています。別の地点に変更してから削除してください。']
+        ? ['This location is assigned to a device. Clear or replace the assignment before deleting it.', 'この地点はデバイスに割り当てられています。割り当てを解除するか、別の地点に変更してから削除してください。']
         : consoleError(error);
     } finally {
       working = false;
@@ -218,13 +218,7 @@
   function exportLocations() {
     const records = locations.map(({ label, latitude, longitude, timezone, country, nameEn, nameJa }) =>
       ({ label, latitude, longitude, timezone, country, nameEn, nameJa }));
-    const file = new Blob([JSON.stringify(records, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(file);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = 'airm-bridge-locations.json';
-    link.click();
-    URL.revokeObjectURL(url);
+    downloadJson(records, 'airm-bridge-locations.json');
   }
 </script>
 

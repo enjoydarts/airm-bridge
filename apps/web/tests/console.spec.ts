@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { expect, test } from '@playwright/test';
 
 const device = {
@@ -107,6 +108,67 @@ test('assignment conflicts refresh the revision and wait for a second confirmati
   expect(writes).toEqual([
     { locationId: office.id, expectedRevision: 3 }, { locationId: office.id, expectedRevision: 4 },
   ]);
+});
+
+test('exports a synced location and requires a fresh confirmation after a clear conflict', async ({ page }) => {
+  const observedAt = '2026-12-06T00:00:00.000Z';
+  const synced = { label: 'Synthetic GPS fix', latitude: 5, longitude: 6, timezone: 'UTC' };
+  let locationRevision = 3;
+  let current = synced;
+  const writes: unknown[] = [];
+  await page.route('**/api/v1/locations', (route) => route.fulfill({ json: { locations: [home] } }));
+  await page.route('**/api/v1/devices/test-device/preview', (route) => route.fulfill({
+    json: {
+      device: { ...device, syncTokenEnabled: true }, locationRevision, preview: null,
+      assignment: locationRevision < 5 ? {
+        source: 'sync', locationId: null, location: current, revision: locationRevision,
+        lastServedRevision: null, updatedAt: observedAt, observedAt,
+      } : null,
+    },
+  }));
+  await page.route('**/api/v1/devices/test-device/location', (route) => {
+    if (route.request().method() === 'GET') {
+      return route.fulfill({ json: { ...current, source: 'sync', observedAt } });
+    }
+    expect(route.request().method()).toBe('PUT');
+    writes.push(route.request().postDataJSON());
+    if (writes.length === 1) {
+      locationRevision = 4;
+      current = { ...synced, label: 'New synthetic GPS fix' };
+      return route.fulfill({ status: 409, json: { error: 'conflict', revision: locationRevision } });
+    }
+    locationRevision = 5;
+    return route.fulfill({ json: { status: 'applied', assignment: null, revision: locationRevision } });
+  });
+
+  await page.goto('/devices/test-device');
+  const exportLocation = page.getByRole('button', { name: 'Export current location JSON' });
+  await expect(exportLocation).toBeEnabled();
+  await expect(page.getByText(synced.label, { exact: true })).toBeVisible();
+  current = { ...synced, label: 'New synthetic GPS fix' };
+  locationRevision = 4;
+  const [download] = await Promise.all([page.waitForEvent('download'), exportLocation.click()]);
+  expect(download.suggestedFilename()).toBe('airm-bridge-current-location.json');
+  expect(JSON.parse(await readFile(await download.path(), 'utf8'))).toEqual({
+    ...current, source: 'sync', observedAt,
+  });
+  await page.getByRole('button', { name: 'Clear assigned location' }).click();
+  expect(writes).toEqual([]);
+  const confirmation = page.getByRole('region', { name: 'Clear assigned location?' });
+  await expect(confirmation).toContainText(synced.label);
+  await confirmation.getByRole('button', { name: 'Confirm removal' }).click();
+  await expect(page.getByRole('alert')).toContainText('changed while you were editing');
+  await expect(page.getByText('New synthetic GPS fix')).toBeVisible();
+  await expect(confirmation).toHaveCount(0);
+  expect(writes).toEqual([{ locationId: null, expectedRevision: 3 }]);
+
+  await page.getByRole('button', { name: 'Clear assigned location' }).click();
+  await expect(confirmation).toContainText('New synthetic GPS fix');
+  await confirmation.getByRole('button', { name: 'Confirm removal' }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'Assigned location cleared' })).toBeVisible();
+  await expect(page.getByText('Unassigned', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Export current location JSON' })).toHaveCount(0);
+  expect(writes).toEqual([{ locationId: null, expectedRevision: 3 }, { locationId: null, expectedRevision: 4 }]);
 });
 
 test('GPS denial still allows manual coordinates to be reviewed and saved on a phone', async ({ page }) => {

@@ -3,7 +3,7 @@
   import { flushSync, onMount } from 'svelte';
   import { useLanguage, type Localized } from '#lib/i18n.js';
   import {
-    consoleError, formatTime, isStatus, management, type DevicePreview, type SavedLocation,
+    consoleError, downloadJson, formatTime, isStatus, management, type DevicePreview, type SavedLocation,
   } from '#lib/management.js';
   import PreviewMetrics from './PreviewMetrics.svelte';
   import TokenPanel from './TokenPanel.svelte';
@@ -42,6 +42,7 @@
   let selected = $state('');
   let assignmentProblem = $state<Localized | null>(null);
   let assignmentStatus = $state<Localized | null>(null);
+  let pendingClear = $state<{ label: string; revision: number } | null>(null);
   let nameProblem = $state<Localized | null>(null);
   let nameStatus = $state<Localized | null>(null);
   let credentialProblem = $state<Localized | null>(null);
@@ -50,7 +51,7 @@
   let issued = $state.raw<{ token: string; kind: 'device' | 'sync' } | null>(null);
 
   let candidate = $derived(locations.find((location) => location.id === selected));
-  let revision = $derived(details?.assignment?.revision ?? 0);
+  let revision = $derived(details?.locationRevision ?? details?.assignment?.revision ?? 0);
   let lastServedRevision = $derived(details?.assignment?.lastServedRevision ?? null);
 
   onMount(() => { void refresh(); });
@@ -80,30 +81,65 @@
   }
 
   async function refresh() {
+    pendingClear = null;
     loading = true;
     await Promise.all([loadPreview(!details), loadLocations()]);
     loading = false;
   }
 
-  async function assign(event: SubmitEvent) {
+  function assign(event: SubmitEvent) {
     event.preventDefault();
-    if (!candidate || busy || loading || !assignmentReady || !details) return;
+    if (candidate) return updateAssignment(candidate.id, revision);
+  }
+
+  function clearAssignment() {
+    if (pendingClear) return updateAssignment(null, pendingClear.revision);
+  }
+
+  async function updateAssignment(locationId: string | null, expectedRevision: number) {
+    if (busy || loading || !assignmentReady || !details) return;
     busy = true;
+    pendingClear = null;
     assignmentProblem = null;
     assignmentStatus = null;
     try {
-      const { assignment } = await management.assignLocation(id, candidate.id, revision);
-      details = { device: details.device, assignment, preview: null };
-      assignmentStatus = ['Location assigned.', '地点を割り当てました。'];
+      if (locationId === null) {
+        const { revision: locationRevision } = await management.clearLocation(id, expectedRevision);
+        details = { device: details.device, assignment: null, locationRevision, preview: null };
+        selected = '';
+        assignmentStatus = ['Assigned location cleared.', '地点の割り当てを解除しました。'];
+      } else {
+        const { assignment } = await management.assignLocation(id, locationId, expectedRevision);
+        details = { device: details.device, assignment, preview: null };
+        assignmentStatus = ['Location assigned.', '地点を割り当てました。'];
+      }
       await loadPreview();
     } catch (error) {
       if (isStatus(error, 409)) {
         assignmentReady = false;
         assignmentProblem = [
           'The assignment changed while you were editing. Review the latest location and confirm your selection again.',
-          '編集中に割り当てが変更されました。最新の地点を確認し、もう一度割り当ててください。',
+          '編集中に割り当てが変更されました。最新の地点を確認してから操作をやり直してください。',
         ];
         await Promise.all([loadPreview(), loadLocations()]);
+      } else {
+        assignmentProblem = consoleError(error);
+      }
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function exportCurrentLocation() {
+    if (!details?.assignment || !assignmentReady || loading || busy) return;
+    busy = true;
+    assignmentProblem = null;
+    try {
+      downloadJson(await management.exportLocation(id), 'airm-bridge-current-location.json');
+    } catch (error) {
+      if (isStatus(error, 404)) {
+        await loadPreview();
+        assignmentProblem = ['There is no current assignment to export.', 'エクスポートできる割り当て地点がありません。'];
       } else {
         assignmentProblem = consoleError(error);
       }
@@ -252,6 +288,30 @@
           {:else}
             <p class="muted">{t('Save a location to assign it to this device.', 'このデバイスに割り当てる地点を保存してください。')}</p>
             <a class="inline-link" href="/locations">{t('Open saved locations', '保存地点を開く')}</a>
+          {/if}
+          {#if details.assignment}
+            {@const current = details.assignment}
+            <div class="actions">
+              <button type="button" disabled={busy || loading || !assignmentReady} onclick={exportCurrentLocation}>
+                {t('Export current location JSON', '割り当て地点のJSONをエクスポート')}
+              </button>
+              <button type="button" class="danger" disabled={busy || loading || !assignmentReady || pendingClear !== null}
+                onclick={() => pendingClear = { label: current.location.label, revision: current.revision }}>
+                {t('Clear assigned location', '地点の割り当てを解除')}
+              </button>
+            </div>
+          {/if}
+          {#if pendingClear}
+            <section class="notice warning stack" aria-labelledby="location-clear-confirmation">
+              <h3 id="location-clear-confirmation">{t('Clear assigned location?', '地点の割り当てを解除しますか？')}</h3>
+              <p>{t(`Remove ${pendingClear.label} from this device?`, `「${pendingClear.label}」の割り当てをこの端末から解除しますか？`)}</p>
+              <div class="actions">
+                <button type="button" class="danger" disabled={busy || loading || !assignmentReady} onclick={clearAssignment}>
+                  {t('Confirm removal', '解除する')}
+                </button>
+                <button type="button" onclick={() => pendingClear = null}>{t('Cancel', 'キャンセル')}</button>
+              </div>
+            </section>
           {/if}
         </section>
 

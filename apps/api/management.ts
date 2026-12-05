@@ -17,7 +17,7 @@ const routes = [
   { name: 'device', path: /^\/api\/v1\/devices\/([A-Za-z0-9_-]{1,128})$/u, methods: ['PATCH', 'DELETE'] },
   { name: 'rotate', path: /^\/api\/v1\/devices\/([A-Za-z0-9_-]{1,128})\/rotate-token$/u, methods: ['POST'] },
   { name: 'syncToken', path: /^\/api\/v1\/devices\/([A-Za-z0-9_-]{1,128})\/sync-token$/u, methods: ['POST', 'DELETE'] },
-  { name: 'assignment', path: /^\/api\/v1\/devices\/([A-Za-z0-9_-]{1,128})\/location$/u, methods: ['PUT'] },
+  { name: 'assignment', path: /^\/api\/v1\/devices\/([A-Za-z0-9_-]{1,128})\/location$/u, methods: ['GET', 'PUT'] },
   { name: 'sync', path: /^\/api\/v1\/devices\/([A-Za-z0-9_-]{1,128})\/location-sync$/u, methods: ['PUT'] },
   { name: 'preview', path: /^\/api\/v1\/devices\/([A-Za-z0-9_-]{1,128})\/preview$/u, methods: ['GET'] },
   { name: 'locations', path: /^\/api\/v1\/locations$/u, methods: ['GET', 'POST'] },
@@ -201,7 +201,7 @@ function parseLocation(data: JsonObject): LocationInput {
 function assignmentResponse(result: AssignmentResult, sync = false): Response {
   switch (result.status) {
     case 'not_found': return fail('not_found');
-    case 'conflict': return json({ error: 'conflict', revision: result.assignment?.revision ?? 0 }, 409);
+    case 'conflict': return json({ error: 'conflict', revision: result.revision }, 409);
     case 'applied':
     case 'unchanged':
       return sync ? json({ status: result.status, revision: result.assignment.revision }) : json(result);
@@ -300,21 +300,36 @@ export function createManagementHandler({ store, sessionOwner, preview, searchPl
           return location ? json({ location }) : fail('not_found');
         }
         case 'assignment': {
+          if (method === 'GET') {
+            const { assignment } = await store.getLocationState(ownerId, id);
+            if (!assignment) return fail('not_found');
+            const { label, latitude, longitude, timezone, country, nameEn, nameJa } = assignment.location;
+            return json({ label, latitude, longitude, timezone, country, nameEn, nameJa,
+              source: assignment.source, observedAt: assignment.observedAt },
+            200, { 'Content-Disposition': 'attachment; filename="airm-bridge-current-location.json"' });
+          }
           const data = await readObject(request);
           requireKeys(data, ['locationId', 'expectedRevision']);
           const { locationId, expectedRevision } = data;
+          const revision = requireRevision(expectedRevision);
+          if (locationId === null) {
+            const result = await store.clearLocation(ownerId, id, revision);
+            if (result.status === 'not_found') return fail('not_found');
+            if (result.status === 'conflict') return json({ error: 'conflict', revision: result.revision }, 409);
+            return json({ status: result.status, assignment: null, revision: result.revision });
+          }
           if (typeof locationId !== 'string' || !idPattern.test(locationId)) return fail('invalid_request');
-          return assignmentResponse(await store.assignLocation(ownerId, id, locationId, requireRevision(expectedRevision)));
+          return assignmentResponse(await store.assignLocation(ownerId, id, locationId, revision));
         }
         case 'preview': {
           const device = await store.getDevice(ownerId, id);
           if (!device) return fail('not_found');
-          const assignment = await store.getAssignment(ownerId, id);
+          const { assignment, revision: locationRevision } = await store.getLocationState(ownerId, id);
           try {
             const weather = assignment && preview ? await preview(assignment.location) : null;
-            return json({ device, assignment, preview: weather ?? null });
+            return json({ device, assignment, locationRevision, preview: weather ?? null });
           } catch {
-            return json({ device, assignment, preview: null, previewError: 'provider_unavailable' });
+            return json({ device, assignment, locationRevision, preview: null, previewError: 'provider_unavailable' });
           }
         }
         case 'search': {

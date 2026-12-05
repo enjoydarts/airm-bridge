@@ -111,6 +111,30 @@ test('the compiled site preserves the session and sees location responses from t
     assert.equal((await located.json()).data.name, 'Synthetic location');
     assert.equal((await preview()).assignment.lastServedRevision, 1);
 
+    const exported = await api(path + '/location', { headers: { cookie } });
+    assert.equal(exported.status, 200);
+    assert.equal(exported.headers.get('cache-control'), 'no-store');
+    assert.deepEqual(await exported.json(), {
+      label: 'Synthetic location', latitude: 35, longitude: 139, timezone: 'Asia/Tokyo',
+      country: null, nameEn: null, nameJa: null, source: 'sync', observedAt,
+    });
+
+    const cleared = await api(path + '/location', {
+      method: 'PUT', headers: { cookie, origin, 'content-type': 'application/json' },
+      body: JSON.stringify({ locationId: null, expectedRevision: 1 }),
+    });
+    assert.equal(cleared.status, 200);
+    assert.deepEqual(await cleared.json(), { status: 'applied', assignment: null, revision: 2 });
+    const unassigned = await preview();
+    assert.equal(unassigned.assignment, null);
+    assert.equal(unassigned.locationRevision, 2);
+    assert.equal((await api(path + '/location', { headers: { cookie } })).status, 404);
+    const emptyLocate = await deviceWorker.fetch(deviceOrigin + '/daily/locate', {
+      headers: { Authorization: 'Bearer ' + deviceToken },
+    });
+    assert.equal(emptyLocate.status, 404);
+    assert.equal((await emptyLocate.text()).includes('Synthetic location'), false);
+
     const revoke = await api('devices/' + device.id, { method: 'DELETE', headers: { cookie, origin } });
     assert.equal(revoke.status, 204);
     const logout = await api('session', { method: 'DELETE', headers: { cookie, origin } });

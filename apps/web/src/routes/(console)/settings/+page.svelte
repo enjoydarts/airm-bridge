@@ -88,7 +88,7 @@
 
   <section class="panel stack">
     <h2>{t('Location data', '地点データ')}</h2>
-    <p>{t('From Locations, you can export or delete saved places. A synced location retains the latest assignment for the device.', '保存地点の画面から、地点をエクスポートまたは削除できます。同期した地点は、デバイスの最新の割り当てとして保存されます。')}</p>
+    <p>{t('Use Locations to export or delete saved places. Open a device to export or clear its current location.', '保存地点の画面から地点をエクスポートまたは削除できます。現在の割り当て地点をエクスポートまたは解除するには、デバイスの詳細を開いてください。')}</p>
     <a class="inline-link" href="/locations">{t('Manage saved locations', '保存地点を管理')}</a>
   </section>
 </div>

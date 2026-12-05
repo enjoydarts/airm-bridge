@@ -78,9 +78,17 @@ type AssignmentRow = Omit<Location, 'id' | 'updatedAt'> & AssignmentBase & {
   locationUpdatedAt: string;
 };
 
+type LocationStateRow = AssignmentRow | { deviceId: null; revision: number };
+
+type LocationState = { assignment: Assignment | null; revision: number };
+
+export type ClearLocationResult =
+  | { status: 'applied' | 'unchanged' | 'conflict'; revision: number }
+  | { status: 'not_found' };
+
 export type AssignmentResult =
   | { status: 'applied' | 'unchanged'; assignment: Assignment }
-  | { status: 'conflict'; assignment: Assignment | null }
+  | { status: 'conflict'; assignment: Assignment | null; revision: number }
   | { status: 'not_found' };
 
 export type SyncInput = Pick<LocationInput, 'label' | 'latitude' | 'longitude' | 'timezone'> & {
@@ -126,8 +134,8 @@ function locationValues(input: LocationInput): D1Value[] {
     input.latitude, input.longitude, input.timezone];
 }
 
-function assignmentFromRow(row: AssignmentRow | undefined): Assignment | null {
-  if (!row) return null;
+function assignmentFromRow(row: LocationStateRow | undefined): Assignment | null {
+  if (!row || row.deviceId === null) return null;
 
   const state = {
     deviceId: row.deviceId, revision: row.revision,
@@ -182,9 +190,10 @@ export function createD1Store(db: D1Database, { now = () => new Date() } = {}) {
   const lookupLocation = (ownerId: string, locationId: string) =>
     statement(`SELECT ${locationColumns} FROM locations WHERE owner_id = ? AND id = ?`, ownerId, locationId);
 
-  const lookupAssignment = (deviceWhere: string, ...values: D1Value[]) =>
+  const lookupLocationState = (deviceWhere: string, ...values: D1Value[]) =>
     statement(`SELECT a.device_id AS deviceId, a.owner_id AS ownerId, a.location_id AS locationId,
-        a.revision, a.last_served_revision AS lastServedRevision,
+        COALESCE(a.revision, d.location_revision_floor) AS revision,
+        a.last_served_revision AS lastServedRevision,
         a.updated_at AS updatedAt, a.last_observed_at AS lastObservedAt,
         COALESCE(l.label, a.sync_label) AS label, l.name_en AS nameEn, l.name_ja AS nameJa, l.country,
         COALESCE(l.latitude, a.sync_latitude) AS latitude,
@@ -193,7 +202,7 @@ export function createD1Store(db: D1Database, { now = () => new Date() } = {}) {
         COALESCE(l.created_at, a.updated_at) AS createdAt,
         COALESCE(l.updated_at, a.updated_at) AS locationUpdatedAt
       FROM devices AS d
-      JOIN device_locations AS a ON a.owner_id = d.owner_id AND a.device_id = d.id
+      LEFT JOIN device_locations AS a ON a.owner_id = d.owner_id AND a.device_id = d.id
       LEFT JOIN locations AS l ON l.owner_id = a.owner_id AND l.id = a.location_id
       WHERE d.revoked_at IS NULL AND ${deviceWhere}`, ...values);
 
@@ -360,9 +369,43 @@ export function createD1Store(db: D1Database, { now = () => new Date() } = {}) {
     return selected?.results[0] ? 'conflict' : 'not_found';
   }
 
+  async function getLocationState(ownerId: string, deviceId: string): Promise<LocationState> {
+    const row = await lookupLocationState('d.owner_id = ? AND d.id = ?', ownerId, deviceId).first<LocationStateRow>();
+    return { assignment: assignmentFromRow(row ?? undefined), revision: row?.revision ?? 0 };
+  }
+
   async function getAssignment(ownerId: string, deviceId: string): Promise<Assignment | null> {
-    const row = await lookupAssignment('d.owner_id = ? AND d.id = ?', ownerId, deviceId).first<AssignmentRow>();
-    return assignmentFromRow(row ?? undefined);
+    return (await getLocationState(ownerId, deviceId)).assignment;
+  }
+
+  async function clearLocation(
+    ownerId: string, deviceId: string, expectedRevision: number,
+  ): Promise<ClearLocationResult> {
+    const at = now().toISOString();
+    // Remember a replay barrier after deleting the assigned coordinates and label.
+    const [, deleted, , selected] = await db.batch<LocationStateRow>([
+      statement(`UPDATE devices AS d SET location_revision_floor = ? + 1,
+          location_observation_cutoff = MAX(?, COALESCE(d.location_observation_cutoff, ?), COALESCE((
+            SELECT a.last_observed_at FROM device_locations AS a
+            WHERE a.owner_id = d.owner_id AND a.device_id = d.id
+          ), ?))
+        WHERE d.owner_id = ? AND d.id = ? AND d.revoked_at IS NULL AND EXISTS (
+          SELECT 1 FROM device_locations AS a
+          WHERE a.owner_id = d.owner_id AND a.device_id = d.id AND a.revision = ?
+        )`, expectedRevision, at, at, at, ownerId, deviceId, expectedRevision),
+      statement(`DELETE FROM device_locations
+        WHERE changes() = 1 AND owner_id = ? AND device_id = ? AND revision = ?
+        RETURNING device_id`, ownerId, deviceId, expectedRevision),
+      audit(ownerId, deviceId, 'location_deleted', at),
+      lookupLocationState('d.owner_id = ? AND d.id = ?', ownerId, deviceId),
+    ]);
+    const state = selected?.results[0];
+    if (!state) return { status: 'not_found' };
+    if (deleted?.results[0]) return { status: 'applied', revision: state.revision };
+    if (state.deviceId === null && state.revision === expectedRevision) {
+      return { status: 'unchanged', revision: state.revision };
+    }
+    return { status: 'conflict', revision: state.revision };
   }
 
   async function recordLocationResponse(device: Device, revision: number): Promise<void> {
@@ -378,14 +421,14 @@ export function createD1Store(db: D1Database, { now = () => new Date() } = {}) {
     ownerId: string, deviceId: string, locationId: string, expectedRevision: number,
   ): Promise<AssignmentResult> {
     const at = now().toISOString();
-    const [written, , exists, selected] = await db.batch<AssignmentRow>([
+    const [written, , exists, selected] = await db.batch<LocationStateRow>([
       statement(`INSERT INTO device_locations (owner_id, device_id, location_id, revision, updated_at)
-        SELECT d.owner_id, d.id, l.id, COALESCE(a.revision, 0) + 1, ?
+        SELECT d.owner_id, d.id, l.id, COALESCE(a.revision, d.location_revision_floor) + 1, ?
         FROM devices AS d
         JOIN locations AS l ON l.owner_id = d.owner_id AND l.id = ?
         LEFT JOIN device_locations AS a ON a.owner_id = d.owner_id AND a.device_id = d.id
         WHERE d.owner_id = ? AND d.id = ? AND d.revoked_at IS NULL
-          AND COALESCE(a.revision, 0) = ? AND a.location_id IS NOT l.id
+          AND COALESCE(a.revision, d.location_revision_floor) = ? AND a.location_id IS NOT l.id
         ON CONFLICT (device_id) DO UPDATE SET location_id = excluded.location_id,
           revision = excluded.revision, updated_at = excluded.updated_at,
           sync_label = NULL, sync_latitude = NULL, sync_longitude = NULL, sync_timezone = NULL
@@ -393,15 +436,16 @@ export function createD1Store(db: D1Database, { now = () => new Date() } = {}) {
       audit(ownerId, deviceId, 'location_assigned', at),
       statement(`SELECT 1 FROM devices AS d JOIN locations AS l ON l.owner_id = d.owner_id
         WHERE d.owner_id = ? AND d.id = ? AND d.revoked_at IS NULL AND l.id = ?`, ownerId, deviceId, locationId),
-      lookupAssignment('d.owner_id = ? AND d.id = ?', ownerId, deviceId),
+      lookupLocationState('d.owner_id = ? AND d.id = ?', ownerId, deviceId),
     ]);
     if (!exists?.results[0]) return { status: 'not_found' };
-    const assignment = assignmentFromRow(selected?.results[0]);
+    const state = selected?.results[0];
+    const assignment = assignmentFromRow(state);
     if (assignment && written?.results[0]) return { status: 'applied', assignment };
     if (assignment?.revision === expectedRevision && assignment.locationId === locationId) {
       return { status: 'unchanged', assignment };
     }
-    return { status: 'conflict', assignment };
+    return { status: 'conflict', assignment, revision: state?.revision ?? 0 };
   }
 
   async function syncLocation(deviceId: string, token: string, input: SyncInput): Promise<SyncResult> {
@@ -419,16 +463,17 @@ export function createD1Store(db: D1Database, { now = () => new Date() } = {}) {
     }
 
     const values = [input.label, input.latitude, input.longitude, input.timezone];
-    const [authorized, written, , observed, selected] = await db.batch<AssignmentRow>([
+    const [authorized, written, , observed, selected] = await db.batch<LocationStateRow>([
       lookupCredential,
       statement(`INSERT INTO device_locations
           (owner_id, device_id, revision, updated_at, sync_label, sync_latitude,
            sync_longitude, sync_timezone, last_observed_at)
-        SELECT d.owner_id, d.id, COALESCE(a.revision, 0) + 1, ?, ?, ?, ?, ?, ?
+        SELECT d.owner_id, d.id, COALESCE(a.revision, d.location_revision_floor) + 1, ?, ?, ?, ?, ?, ?
         FROM devices AS d
         LEFT JOIN device_locations AS a ON a.owner_id = d.owner_id AND a.device_id = d.id
         WHERE d.revoked_at IS NULL AND ${deviceWhere}
-          AND COALESCE(a.revision, 0) = ?
+          AND COALESCE(a.revision, d.location_revision_floor) = ?
+          AND (d.location_observation_cutoff IS NULL OR d.location_observation_cutoff < ?)
           AND (a.last_observed_at IS NULL OR a.last_observed_at < ?)
           AND (a.sync_label, a.sync_latitude, a.sync_longitude, a.sync_timezone) IS NOT (?, ?, ?, ?)
         ON CONFLICT (device_id) DO UPDATE SET location_id = NULL,
@@ -436,7 +481,7 @@ export function createD1Store(db: D1Database, { now = () => new Date() } = {}) {
           sync_latitude = excluded.sync_latitude, sync_longitude = excluded.sync_longitude,
           sync_timezone = excluded.sync_timezone, last_observed_at = excluded.last_observed_at
         RETURNING revision`, at.toISOString(), ...values, observedAt,
-      deviceId, hash, input.expectedRevision, observedAt, ...values),
+      deviceId, hash, input.expectedRevision, observedAt, observedAt, ...values),
       statement(`INSERT INTO audit_events (owner_id, device_id, action, created_at)
         SELECT d.owner_id, d.id, 'location_synced', ? FROM devices AS d
         WHERE changes() = 1 AND d.revoked_at IS NULL AND ${deviceWhere}`, at.toISOString(), deviceId, hash),
@@ -447,10 +492,11 @@ export function createD1Store(db: D1Database, { now = () => new Date() } = {}) {
             AND d.owner_id = device_locations.owner_id)
         RETURNING revision`, observedAt, deviceId, input.expectedRevision, observedAt,
       ...values, deviceId, hash),
-      lookupAssignment(deviceWhere, deviceId, hash),
+      lookupLocationState(deviceWhere, deviceId, hash),
     ]);
     if (!authorized?.results[0]) return { status: 'unauthorized' };
-    const assignment = assignmentFromRow(selected?.results[0]);
+    const state = selected?.results[0];
+    const assignment = assignmentFromRow(state);
     if (assignment?.source === 'sync' && written?.results[0]) return { status: 'applied', assignment };
     if (assignment?.source === 'sync' && (observed?.results[0] || (
       assignment.observedAt === observedAt && assignment.location.label === input.label
@@ -458,7 +504,7 @@ export function createD1Store(db: D1Database, { now = () => new Date() } = {}) {
       && assignment.location.timezone === input.timezone
       && (input.expectedRevision === assignment.revision || input.expectedRevision === assignment.revision - 1)
     ))) return { status: 'unchanged', assignment };
-    return { status: 'conflict', assignment };
+    return { status: 'conflict', assignment, revision: state?.revision ?? 0 };
   }
 
   async function listAuditEvents(ownerId: string): Promise<AuditEvent[]> {
@@ -472,6 +518,7 @@ export function createD1Store(db: D1Database, { now = () => new Date() } = {}) {
     rotateDeviceToken: (ownerId: string, deviceId: string) => rotateToken(ownerId, deviceId, 'device'),
     rotateSyncToken: (ownerId: string, deviceId: string) => rotateToken(ownerId, deviceId, 'sync'),
     revokeSyncToken, authenticateDevice, listLocations, getLocation, createLocation, updateLocation,
-    deleteLocation, getAssignment, recordLocationResponse, assignLocation, syncLocation, listAuditEvents,
+    deleteLocation, getAssignment, getLocationState, recordLocationResponse,
+    assignLocation, clearLocation, syncLocation, listAuditEvents,
   };
 }

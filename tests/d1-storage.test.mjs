@@ -3,7 +3,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { after, before, test } from 'node:test';
 import { Miniflare } from 'miniflare';
 import { createD1Store } from '../apps/api/storage/index.ts';
-import { applyD1Migrations } from './helpers/d1.mjs';
+import { applyD1Migration, applyD1Migrations } from './helpers/d1.mjs';
 
 const locationInput = {
   label: 'Test location',
@@ -162,6 +162,92 @@ test('assignment CAS permits one concurrent writer and preserves current revisio
   assert.equal(await store.getLocation(owner, current.locationId), null);
   assert.equal((await store.listAuditEvents(owner))
     .filter((event) => event.action === 'location_assigned').length, 2);
+});
+
+test('the clear-location migration retains locations assigned by the previous schema', async () => {
+  const previous = new Miniflare({
+    modules: true, script: 'export default { fetch() { return new Response(null); } };',
+    compatibilityDate: '2026-07-30', d1Databases: ['DB'],
+  });
+  try {
+    const database = await previous.getD1Database('DB');
+    await applyD1Migration(database, '0001_management.sql');
+    await applyD1Migration(database, '0002_location_response.sql');
+    await database.batch([
+      database.prepare('INSERT INTO users (id, created_at) VALUES (?, ?)').bind('owner-upgrade', at(0)),
+      database.prepare(`INSERT INTO devices (id, owner_id, label, token_hash, token_version, created_at, updated_at)
+        VALUES (?, ?, ?, ?, 1, ?, ?)`).bind('device-upgrade', 'owner-upgrade', 'Upgraded', 'a'.repeat(64), at(0), at(0)),
+      database.prepare(`INSERT INTO device_locations
+        (device_id, owner_id, revision, updated_at, sync_label, sync_latitude, sync_longitude,
+          sync_timezone, last_observed_at, last_served_revision) VALUES (?, ?, 4, ?, ?, 35, 139, 'UTC', ?, 4)`)
+        .bind('device-upgrade', 'owner-upgrade', at(0), 'Previous location', at(-1000)),
+    ]);
+    await applyD1Migration(database, '0003_location_clear.sql');
+    const upgraded = createD1Store(database, { now: () => now });
+    const before = await upgraded.getLocationState('owner-upgrade', 'device-upgrade');
+    assert.equal(before.revision, 4);
+    assert.equal(before.assignment.location.label, 'Previous location');
+    assert.equal(before.assignment.lastServedRevision, 4);
+    assert.deepEqual(await upgraded.clearLocation('owner-upgrade', 'device-upgrade', 4),
+      { status: 'applied', revision: 5 });
+    assert.deepEqual(await upgraded.getLocationState('owner-upgrade', 'device-upgrade'),
+      { revision: 5, assignment: null });
+  } finally {
+    await previous.dispose();
+  }
+});
+
+test('clearing a location removes the snapshot without resetting ownership or replay protection', async () => {
+  const owner = 'owner-clear';
+  const other = 'owner-clear-foreign';
+  await Promise.all([store.ensureUser(owner), store.ensureUser(other)]);
+  const { device, token: deviceToken } = await store.createDevice(owner, 'Clear fixture');
+  assert.deepEqual(await store.clearLocation(owner, device.id, 0), { status: 'unchanged', revision: 0 });
+  const saved = await store.createLocation(owner, { ...locationInput, label: 'Saved independently' });
+  const { token } = await store.rotateSyncToken(owner, device.id);
+  const first = { ...locationInput, observedAt: at(-1000), expectedRevision: 0 };
+  const state = () => store.getLocationState(owner, device.id);
+  assert.equal((await store.syncLocation(device.id, token, first)).status, 'applied');
+  assert.deepEqual(await store.clearLocation(other, device.id, 1), { status: 'not_found' });
+  assert.deepEqual(await store.clearLocation(owner, device.id, 0), { status: 'conflict', revision: 1 });
+  assert.deepEqual(await store.clearLocation(owner, device.id, 1), { status: 'applied', revision: 2 });
+  assert.deepEqual(await state(), { revision: 2, assignment: null });
+  assert.equal(await store.getAssignment(owner, device.id), null);
+  assert.equal(await db.prepare('SELECT 1 FROM device_locations WHERE device_id = ?').bind(device.id).first(), null);
+  assert.deepEqual(await store.clearLocation(owner, device.id, 2), { status: 'unchanged', revision: 2 });
+  assert.deepEqual(await store.clearLocation(owner, device.id, 1), { status: 'conflict', revision: 2 });
+  assert.deepEqual(await store.syncLocation(device.id, token, first),
+    { status: 'conflict', assignment: null, revision: 2 });
+  assert.deepEqual(await store.syncLocation(device.id, token, { ...first, expectedRevision: 2 }),
+    { status: 'conflict', assignment: null, revision: 2 });
+  const legacyWrite = (revision, observedAt) => db.prepare(`INSERT INTO device_locations
+    (owner_id, device_id, revision, updated_at, sync_label, sync_latitude, sync_longitude, sync_timezone, last_observed_at)
+    VALUES (?, ?, ?, ?, 'Legacy sync', 1, 2, 'UTC', ?)
+    ON CONFLICT (device_id) DO UPDATE SET location_id = NULL, revision = excluded.revision,
+      updated_at = excluded.updated_at, sync_label = excluded.sync_label, sync_latitude = excluded.sync_latitude,
+      sync_longitude = excluded.sync_longitude, sync_timezone = excluded.sync_timezone,
+      last_observed_at = excluded.last_observed_at`).bind(owner, device.id, revision, at(0), observedAt).run();
+  await assert.rejects(legacyWrite(1, at(1000)), /Location predates cleared state/u);
+  await assert.rejects(legacyWrite(3, first.observedAt), /Location predates cleared state/u);
+  assert.deepEqual(await state(), { revision: 2, assignment: null });
+  assert.equal((await store.authenticateDevice(deviceToken)).id, device.id);
+  assert.deepEqual(await store.getLocation(owner, saved.id), saved);
+  const next = await store.syncLocation(device.id, token, { ...first, observedAt: at(1000), expectedRevision: 2 });
+  assert.equal(next.status, 'applied');
+  assert.equal(next.assignment.revision, 3);
+  await assert.rejects(legacyWrite(4, first.observedAt), /Location predates cleared state/u);
+  assert.equal((await state()).assignment.location.label, first.label);
+
+  const competing = await Promise.all([
+    store.clearLocation(owner, device.id, 3),
+    store.assignLocation(owner, device.id, saved.id, 3),
+  ]);
+  assert.deepEqual(competing.map(({ status }) => status).sort(), ['applied', 'conflict']);
+  assert.equal((await state()).revision, 4);
+  if ((await state()).assignment) {
+    assert.deepEqual(await store.clearLocation(owner, device.id, 4), { status: 'applied', revision: 5 });
+  }
+  assert.equal(await store.deleteLocation(owner, saved.id), 'deleted');
 });
 
 test('concurrent location patches preserve unrelated fields and explicitly clear optional names', async () => {

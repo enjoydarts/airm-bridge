@@ -52,6 +52,7 @@ type Reading = { timestamp?: number | null };
 export type DevicePreview = {
   device: Device;
   assignment: Assignment | null;
+  locationRevision?: number;
   preview: {
     weather?: Forecast<Reading & { temperature?: number | null; skycon?: string | null }> | null;
     airQuality?: Forecast<Reading & { value?: number | null }> | null;
@@ -97,12 +98,28 @@ export const management = {
   preview: (id: string) => request<DevicePreview>(`${devicePath(id)}/preview`),
   assignLocation: (id: string, locationId: string, expectedRevision: number) =>
     request<{ assignment: Assignment }>(`${devicePath(id)}/location`, 'PUT', { locationId, expectedRevision }),
+  exportLocation: (id: string) =>
+    request<LocationInput & Pick<Assignment, 'source' | 'observedAt'>>(`${devicePath(id)}/location`),
+  clearLocation: (id: string, expectedRevision: number) =>
+    request<{ revision: number }>(`${devicePath(id)}/location`, 'PUT', { locationId: null, expectedRevision }),
   listLocations: () => request<{ locations: SavedLocation[] }>('/locations'),
   saveLocation: (location: LocationInput, id?: string) =>
     request<{ location: SavedLocation }>(id ? locationPath(id) : '/locations', id ? 'PATCH' : 'POST', location),
   deleteLocation: (id: string) => request<void>(locationPath(id), 'DELETE'),
   searchLocations: (name: string) => request<{ places: Place[] }>(`/locations/search?${new URLSearchParams({ name })}`),
 };
+
+export function downloadJson(value: unknown, filename: string): void {
+  const file = new Blob([JSON.stringify(value, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(file);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
 
 const messages: Readonly<Partial<Record<number, Localized>>> = {
   400: ['Check the values and try again.', '入力内容を確認して、もう一度お試しください。'],

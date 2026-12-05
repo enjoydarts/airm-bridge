@@ -11,15 +11,18 @@ The management handler runs on the web origin. It uses a server-side session ver
 | `POST /api/v1/devices/:id/rotate-token` | Rotate the device credential |
 | `POST, DELETE /api/v1/devices/:id/sync-token` | Issue, rotate, or revoke the write-only location sync credential |
 | `GET /api/v1/devices/:id/preview` | Read an owned device, its assignment, and the available provider preview |
-| `PUT /api/v1/devices/:id/location` | Assign an owned saved location using the expected revision |
+| `GET /api/v1/devices/:id/location` | Download the currently assigned location as owner-scoped JSON |
+| `PUT /api/v1/devices/:id/location` | Assign an owned saved location or clear the assignment using the expected revision |
 | `PUT /api/v1/devices/:id/location-sync` | Submit a recent observation using a separate sync bearer credential |
 | `GET, POST /api/v1/locations` | List or save locations |
 | `PATCH, DELETE /api/v1/locations/:id` | Update or delete an owned location |
 | `GET /api/v1/locations/search?name=…` | Search forward geocoding results when enabled |
 
-Device and sync credentials are issued in the corresponding create or rotate response. D1 stores credential hashes. An unassigned device has revision zero. Writes against an outdated revision return HTTP 409 with the current revision. A failed provider lookup leaves the owned assignment readable with an unavailable preview status.
+Device and sync credentials are issued in the corresponding create or rotate response. D1 stores credential hashes. A device starts at revision zero. Writes against an outdated revision return HTTP 409 with the current revision. A failed provider lookup leaves the owned assignment readable with an unavailable preview status.
 
-The management preview includes `assignment.lastServedRevision`. The field is `null` until the device API records a location response from `GET /daily/locate` with the current assignment and credential. The console shows that revision alongside the saved revision. Confirm receipt and rendering on the device display.
+Send `{"locationId":null,"expectedRevision":3}` to clear the reviewed assignment. A successful clear deletes the assigned snapshot and advances the revision. The response contains `assignment: null` and the resulting `revision`. A clear at the current revision of an already unassigned device is a no-op. Saved locations can still be managed from Locations. The device and sync credentials stay valid. A subsequent sync must use the current revision and an observation newer than the time of the clear and any observation it replaced. The device details screen revalidates the session and reads the current location fields, source, and observation time when downloading JSON. The export returns HTTP 404 when there is no accessible assignment.
+
+The management preview includes `locationRevision` even when `assignment` is null. An assigned device also includes `assignment.lastServedRevision`. The field is `null` until the device API records a location response from `GET /daily/locate` with the current assignment and credential. The console shows that revision alongside the saved revision. Confirm receipt and rendering on the device display.
 
 The sync endpoint accepts a label, latitude, longitude, IANA timezone, observed UTC time, and expected revision. A successful response contains the outcome and revision. The store accepts observations from the preceding 24 hours through five minutes in the future. Repeated identical observations are idempotent.
 
@@ -40,6 +43,6 @@ Use the location, label, and observation time already collected by your Vistink 
 | Timezone | No separate field | The observation location's IANA `timezone` |
 | Revision | Managed by Vistink using observation times | `expectedRevision` for the AirM-Bridge device |
 
-Read the initial `assignment.revision` from `GET /api/v1/devices/:id/preview` using a signed-in management session. An unassigned device starts at revision zero. Keep the AirM-Bridge revision from each successful response for the next observation. If delivery is uncertain, retry the same body with the same observation time and revision. On HTTP 409, review the current assignment before sending an update with a new revision so a shared observation cannot silently replace a manual change.
+Read `locationRevision` from `GET /api/v1/devices/:id/preview` using a signed-in management session. A new device starts at revision zero. Keep the AirM-Bridge revision from each successful response for the next observation. If delivery is uncertain, retry the same body with the same observation time and revision. On HTTP 409, review the current assignment before sending an update with a new revision so a shared observation cannot silently replace a manual change.
 
 Vistink reports success with HTTP 204. AirM-Bridge reports success with HTTP 200 and a JSON body such as `{"status":"applied","revision":1}`. Check both responses separately.

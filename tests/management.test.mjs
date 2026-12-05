@@ -169,7 +169,7 @@ test('assignment applies the requested revision and reports a current revision c
   const request = setup({
     assignLocation: async (_owner, id, locationId, revision) => {
       if (id !== device.id || locationId !== location.id) return { status: 'not_found' };
-      return revision === 0 ? { status: 'applied', assignment } : { status: 'conflict', assignment };
+      return revision === 0 ? { status: 'applied', assignment } : { status: 'conflict', assignment, revision: 1 };
     },
     deleteLocation: async () => 'conflict',
   });
@@ -183,12 +183,54 @@ test('assignment applies the requested revision and reports a current revision c
   await json(await request(locationPath, { method: 'DELETE' }), 409, { error: 'conflict' });
 });
 
+test('current location export is owner-scoped and contains location data only', async () => {
+  const request = setup({
+    getLocationState: async (ownerId, id) => ({
+      assignment: ownerId === 'owner-a' && id === device.id ? syncAssignment : null, revision: 1,
+    }),
+  });
+  const path = `${devicePath}/location`;
+  await json(await request(path, { session: false, headers: { Authorization: `Bearer ${deviceToken}` } }),
+    401, { error: 'unauthorized' });
+  const response = await request(path);
+  assert.equal(response.headers.get('Content-Disposition'), 'attachment; filename="airm-bridge-current-location.json"');
+  await json(response, 200, {
+    ...place, country: null, nameEn: null, nameJa: null, source: 'sync', observedAt: instant,
+  });
+  await json(await request(`${devices}/other/location`), 404, { error: 'not_found' });
+});
+
+test('the owner can clear the current location with an explicit revision', async () => {
+  const calls = [];
+  const request = setup({
+    clearLocation: async (...args) => {
+      calls.push(args);
+      const [, id, revision] = args;
+      if (id !== device.id) return { status: 'not_found' };
+      return revision === 1 ? { status: 'applied', revision: 2 } : { status: 'conflict', revision: 2 };
+    },
+  });
+  const put = (revision, options = {}, path = devicePath) => request(`${path}/location`, {
+    method: 'PUT', body: { locationId: null, expectedRevision: revision }, ...options,
+  });
+  await json(await put(1, { session: false, headers: { Authorization: `Bearer ${syncToken}` } }),
+    401, { error: 'unauthorized' });
+  await json(await put(1, { headers: { Origin: 'https://other.example.test' } }),
+    403, { error: 'forbidden_origin' });
+  await json(await put(-1), 400, { error: 'invalid_request' });
+  assert.equal(calls.length, 0);
+  await json(await put(1), 200, { status: 'applied', assignment: null, revision: 2 });
+  await json(await put(0), 409, { error: 'conflict', revision: 2 });
+  await json(await put(1, {}, `${devices}/other`), 404, { error: 'not_found' });
+  assert.deepEqual(calls, [['owner-a', 'device-a', 1], ['owner-a', 'device-a', 0], ['owner-a', 'other', 1]]);
+});
+
 test('location sync accepts its bearer credential without a browser session', async () => {
   const request = setup({
     syncLocation: async (id, token, input) => {
       if (id !== device.id || token !== syncToken) return { status: 'unauthorized' };
       if (input.observedAt !== instant) return { status: 'invalid_observed_at' };
-      if (input.expectedRevision !== 0) return { status: 'conflict', assignment };
+      if (input.expectedRevision !== 0) return { status: 'conflict', assignment, revision: 1 };
       return { status: 'unchanged', assignment: syncAssignment };
     },
   }, { sessionOwner() { throw new Error('Session lookup on sync'); } });
@@ -213,12 +255,12 @@ test('location sync accepts its bearer credential without a browser session', as
 test('private provider calls resolve an owned assignment and validate geocoding input', async () => {
   const request = setup({
     getDevice: async (owner, id) => owner === 'owner-a' && id === device.id ? device : null,
-    getAssignment: async () => assignment,
+    getLocationState: async () => ({ assignment, revision: assignment.revision }),
   }, {
     preview: async (saved) => ({ temperature: saved.latitude }),
     searchPlaces: async (name) => name === '東京' ? [place] : [],
   });
-  await json(await request(`${devicePath}/preview`), 200, { device, assignment, preview: { temperature: 35.5 } });
+  await json(await request(`${devicePath}/preview`), 200, { device, assignment, locationRevision: 1, preview: { temperature: 35.5 } });
   await json(await request(`${devices}/other/preview`), 404, { error: 'not_found' });
   await json(await request(`${locations}/search?name=%E6%9D%B1%E4%BA%AC`), 200, { places: [place] });
   for (const query of ['', '?name=a&name=b', '?name=%E6', '?name=x&ownerId=other']) {
@@ -235,10 +277,10 @@ test('provider failures return a bounded message without upstream details', asyn
 test('weather failure leaves the owned assignment available for changes', async () => {
   const request = setup({
     getDevice: async () => device,
-    getAssignment: async () => syncAssignment,
+    getLocationState: async () => ({ assignment: syncAssignment, revision: syncAssignment.revision }),
   }, { preview() { throw new Error(`sensitive upstream details ${syncToken}`); } });
   await json(await request(`${devicePath}/preview`), 200, {
-    device, assignment: syncAssignment, preview: null, previewError: 'provider_unavailable',
+    device, assignment: syncAssignment, locationRevision: 1, preview: null, previewError: 'provider_unavailable',
   });
 });
 
