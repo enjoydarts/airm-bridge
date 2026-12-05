@@ -26,11 +26,13 @@ fixture-device: DEVICE_OUTPUT = device-fixture/libairm-device-fixture.so
 fixture-device: DEVICE_PROFILE = -DAIRM_DEVICE_FIXTURE -Wl,--version-script=fixture-route.map
 fixture-device: fixture-route.cpp fixture-route.map observation-gate.cpp observation-gate.h routing.cpp routing.h compatibility-path.cpp compatibility-path.h staging-fixture.cpp staging-fixture.h
 
+# The version script records the link output's basename in the ELF.
 observe-device fixture-device:
 	@case "$$AIRM_DEVICE_STOCK_SHA256" in ''|*[!0-9a-f]*) printf '%s\n' 'Supply the approved lowercase stock SHA-256' >&2; exit 1;; esac; \
 	 test "$${#AIRM_DEVICE_STOCK_SHA256}" -eq 64 || { printf '%s\n' 'Supply all 64 SHA-256 characters' >&2; exit 1; }; \
 	 umask 077; output=../../build-output/$(dir $(DEVICE_OUTPUT)); mkdir -p "$$output" || exit 1; \
-	 temp=$$(mktemp "$$output.device-library.XXXXXX") || exit 1; trap 'rm -f "$$temp"' 0; \
+	 temp_dir=$$(mktemp -d "$$output.device-library.XXXXXX") || exit 1; \
+	 temp="$$temp_dir/$(notdir $(DEVICE_OUTPUT))"; trap 'rm -f "$$temp"; rmdir "$$temp_dir"' 0; \
 	 $(CXX) $(CPPFLAGS) $(QT_CFLAGS) $(CXXFLAGS) $(LDFLAGS) -shared -pthread -Wl,-z,defs $(DEVICE_PROFILE) \
 	   "-DAIRM_DEVICE_STOCK_SHA256=\"$$AIRM_DEVICE_STOCK_SHA256\"" $(filter %.cpp,$^) -o "$$temp" $(QT_LIBS) -ldl && \
 	 chmod 0600 "$$temp" && mv -f "$$temp" "../../build-output/$(DEVICE_OUTPUT)"

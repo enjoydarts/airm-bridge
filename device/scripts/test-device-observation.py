@@ -6,6 +6,8 @@ import os
 import pathlib
 import select
 import shlex
+import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -17,6 +19,28 @@ PATHS = {
     b"/daily/hourlyForecasts", b"/daily/dailyForecasts",
 }
 DELEGATED = b"15 requests delegated unchanged\n"
+
+
+def check_repeatable_build():
+    with tempfile.TemporaryDirectory() as scratch:
+        root = pathlib.Path(scratch)
+        source = root / "device" / "hook"
+        source.mkdir(parents=True)
+        for pattern in ("Makefile", "*.cpp", "*.h", "*.map"):
+            for path in pathlib.Path.cwd().glob(pattern):
+                shutil.copyfile(path, source / path.name)
+        digest = hashlib.sha256(b"AirM-Bridge synthetic executable").hexdigest()
+        output = root / "build-output" / "device-observer"
+        observer = output / "libairm-device-observe.so"
+        builds = []
+        for _ in range(2):
+            subprocess.run(["make", "observe-device"], cwd=source, check=True, timeout=20,
+                           env={**os.environ, "AIRM_DEVICE_STOCK_SHA256": digest})
+            builds.append(hashlib.sha256(observer.read_bytes()).digest())
+            assert stat.S_IMODE(observer.stat().st_mode) == 0o600
+            assert list(output.iterdir()) == [observer]
+        assert builds[0] == builds[1], "The device observer changed across identical builds"
+        print("Device observer: identical ELF across two builds")
 
 
 def boot_ms():
@@ -165,4 +189,5 @@ def check():
 if __name__ == "__main__":
     if sys.platform != "linux" or os.geteuid() != 0 or not pathlib.Path("/.dockerenv").exists():
         raise SystemExit("Run the observer test in the isolated Linux lab container.")
+    check_repeatable_build()
     check()
