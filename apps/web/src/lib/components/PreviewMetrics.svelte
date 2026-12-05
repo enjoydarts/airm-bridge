@@ -35,7 +35,11 @@
         {:else}<span class="missing">{t('Unavailable', '欠測')}</span>{/if}
       </p>
       {#if sky}<p>{t(...sky)}</p>{/if}
-      <p class="hint">{t('Model forecast', 'モデル予報')} · <a href="https://open-meteo.com/">Open-Meteo</a></p>
+      <p class="hint">
+        {t('Model forecast adapted from', '加工したモデル予報の出典')}
+        <a href="https://open-meteo.com/">Open-Meteo</a> ·
+        <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>
+      </p>
       {@render timing(weather?.data?.current?.timestamp, weather?.fetchedAt)}
     </section>
     <section class="metric compact-stack" aria-label={t('Air quality preview', '空気質プレビュー')}>
@@ -47,7 +51,12 @@
         {#if airValue !== null}<span class="numeric">{airValue}</span>
         {:else}<span class="missing">{t('Unavailable', '欠測')}</span>{/if}
       </p>
-      <p class="hint">{t('Model forecast', 'モデル予報')} · <a href="https://open-meteo.com/en/docs/air-quality-api">Open-Meteo</a> / <a href="https://atmosphere.copernicus.eu/">CAMS</a></p>
+      <p class="hint">
+        {t('Model forecast adapted from', '加工したモデル予報の出典')}
+        <a href="https://open-meteo.com/en/docs/air-quality-api">Open-Meteo</a> /
+        <a href="https://atmosphere.copernicus.eu/">CAMS</a> ·
+        <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>
+      </p>
       {@render timing(air?.data?.current?.timestamp, air?.fetchedAt)}
     </section>
   </div>

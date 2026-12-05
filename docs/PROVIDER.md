@@ -4,7 +4,11 @@ The provider retrieves weather and US AQI data with separate freshness windows. 
 
 The provider represents unavailable readings or unknown weather codes as null. US AQI remains separate from other AQI standards. The provider supports forward geocoding. Timeouts and upstream failures have bounded retries, stale results are identified explicitly, and simultaneous fetches for the same cache key share work within a Worker isolate.
 
-These are model forecasts. Display the relevant time, freshness, index standard, and data attribution. Review service eligibility before deployment and include attribution to Open-Meteo and the applicable model providers, including CAMS for air quality. Forward geocoding uses GeoNames data through Open-Meteo. [Weather API](https://open-meteo.com/en/docs) · [Air Quality API](https://open-meteo.com/en/docs/air-quality-api) · [Geocoding API](https://open-meteo.com/en/docs/geocoding-api) · [Plans and usage](https://open-meteo.com/en/pricing)
+## Service use and data attribution
+
+The included adapter uses the free hosted Open-Meteo endpoints for eligible non-commercial use within the provider's request limits. Deployments that require commercial access need an integration with an eligible provider service. Weather and AQI requests send location coordinates to Open-Meteo. Forward geocoding sends the search term. The provider terms describe the handling of request logs. [Open-Meteo Terms & Privacy](https://open-meteo.com/en/terms) · [Service plans](https://open-meteo.com/en/pricing)
+
+Show the forecast time, freshness, and AQI standard. Credit Open-Meteo next to its data, link to CC BY 4.0, and identify changes such as the AirM-Bridge projection and local-day aggregation. Credit CAMS in the air quality display and GeoNames alongside geocoding results. [Open-Meteo data licence](https://open-meteo.com/en/licence) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) · [Air Quality API credits](https://open-meteo.com/en/docs/air-quality-api) · [Geocoding API credits](https://open-meteo.com/en/docs/geocoding-api)
 
 ## Offline China AQI calculation
 

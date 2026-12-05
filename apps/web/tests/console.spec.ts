@@ -162,13 +162,36 @@ test('independent forecasts distinguish stale model estimates from missing AQI v
   await expect(weather).toContainText('0 °C');
   await expect(weather).toContainText('Stale');
   await expect(weather).toContainText('Model forecast');
+  await expect(weather).toContainText('adapted from');
+  await expect(weather.getByRole('link', { name: 'Open-Meteo' })).toHaveAttribute('href', 'https://open-meteo.com/');
+  await expect(weather.getByRole('link', { name: 'CC BY 4.0' })).toHaveAttribute('href', 'https://creativecommons.org/licenses/by/4.0/');
   await expect(weather).toContainText('Valid');
   await expect(weather).toContainText('Fetched');
   const air = page.getByRole('region', { name: 'Air quality preview' });
   await expect(air).toContainText('US AQI');
   await expect(air).toContainText('Unavailable');
+  await expect(air).toContainText('adapted from');
   await expect(air.getByRole('link', { name: 'CAMS' })).toBeVisible();
+  await expect(air.getByRole('link', { name: 'CC BY 4.0' })).toHaveAttribute('href', 'https://creativecommons.org/licenses/by/4.0/');
   await expect(page.getByText('Check on the CGS2 directly')).toBeVisible();
+});
+
+test('place search credits GeoNames alongside the results', async ({ page }) => {
+  await page.route('**/api/v1/locations', (route) => route.fulfill({ json: { locations: [] } }));
+  await page.route(/\/api\/v1\/locations\/search\?/u, (route) => route.fulfill({
+    json: {
+      places: [{ id: 1, name: home.label, latitude: 1, longitude: 2, timezone: 'UTC', country: null, region: null }],
+    },
+  }));
+
+  await page.goto('/locations');
+  await page.getByLabel('Search by place name').fill(home.label);
+  await page.getByRole('button', { name: 'Search', exact: true }).click();
+  await expect(page.getByRole('list', { name: 'Search results' })).toContainText(home.label);
+  const attribution = page.locator('#geocoding-provider');
+  await expect(attribution.getByRole('link', { name: 'Open-Meteo' })).toHaveAttribute('href', 'https://open-meteo.com/en/docs/geocoding-api');
+  await expect(attribution.getByRole('link', { name: 'GeoNames' })).toHaveAttribute('href', 'https://www.geonames.org/');
+  await expect(attribution.getByRole('link', { name: 'CC BY 4.0' })).toHaveAttribute('href', 'https://creativecommons.org/licenses/by/4.0/');
 });
 
 test('Japanese preference persists while the public navigation remains usable in landscape', async ({ page }) => {

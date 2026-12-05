@@ -2,6 +2,10 @@
 
 The release lifecycle stages artifacts under the managed directory in a supplied filesystem root. The operator confirms the model. Install and rollback verify the firmware version in `oem/etc/os-release` inside the supplied root, the stock application digest, the manifest digest, and the declared artifacts. They publish a disabled selector atomically. Uninstall removes owned artifacts and preserves unowned content, including when an OTA has changed the stock firmware. The disabled selector is currently local test state.
 
+## Usage
+
+The repository's source and synthetic fixtures are provided under the MIT license. Device trials are scoped to an owner's approved Qingping Air Monitor 2 (CGS2), firmware `4.5.6_0175`, and a verified stock application digest. AirM-Bridge is an unofficial project. Model forecasts and air quality estimates are for general information. Use official alerts for safety decisions. [AirM-Bridge license](../LICENSE) · [Forecast provider terms and attribution](PROVIDER.md#service-use-and-data-attribution)
+
 ## Prepare and verify a signed bundle
 
 Build the [device-scoped observer](DEVICE_LAB.md#device-scoped-observation-build) with the privately approved stock application SHA-256. Audit the resulting `build-output/device-observer/libairm-device-observe.so` in the ARM64 toolchain, and copy it to a private input directory as `libairm-observe.so`. The directory can also contain an audited `airm-bridge-agent` when available. Record the project revision, toolchain image, Qt source archive digest, and ABI and SHA-256 results for the staged artifacts. Keep the matching stock digest, binaries, and manifest private.

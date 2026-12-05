@@ -245,7 +245,12 @@
       </div>
       <button type="submit" disabled={searching || working || locating}>{searching ? t('Searching…', '検索中…') : t('Search', '検索')}</button>
     </form>
-    <p id="geocoding-provider" class="hint">{t('Place search provided by', '地名検索の提供元')} <a href="https://open-meteo.com/en/docs/geocoding-api">Open-Meteo</a></p>
+    <p id="geocoding-provider" class="hint">
+      {t('Place search adapted from', '加工した地名検索データの出典')}
+      <a href="https://open-meteo.com/en/docs/geocoding-api">Open-Meteo</a> /
+      <a href="https://www.geonames.org/">GeoNames</a> ·
+      <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>
+    </p>
     {#if searchProblem}<p class="notice error" role="alert">{t(...searchProblem)}</p>{/if}
     {#if places}
       {#if places.length}
