@@ -3,8 +3,15 @@ import { pipeline } from 'node:stream/promises';
 import { parseArgs } from 'node:util';
 import { sensorHistory, sensorJson, sensorMqttMessage, sensorPrometheus } from './export.ts';
 import { serveSensorFixture } from './http.ts';
+import { publishSensorFixture } from './mqtt.ts';
 
-const usage = 'Usage: node device/sensors/cli.ts {json|prometheus|mqtt|history|serve} --fixture-root DIR [--port PORT for serve]';
+const usage = 'Usage: node device/sensors/cli.ts {json|prometheus|mqtt|publish-mqtt|history|serve} --fixture-root DIR [--port PORT for serve or publish-mqtt]';
+
+function readPort(value: string, minimum: number): number {
+  const port = Number(value);
+  if (!/^(0|[1-9][0-9]{0,4})$/.test(value) || port < minimum || port > 65535) throw new Error(usage);
+  return port;
+}
 
 async function run(): Promise<void> {
   let parsed;
@@ -20,8 +27,9 @@ async function run(): Promise<void> {
   const roots = parsed.values['fixture-root'] ?? [];
   const root = roots[0];
   const requestedPort = parsed.values.port;
+  const acceptsPort = format === 'serve' || format === 'publish-mqtt';
   if (parsed.positionals.length !== 1 || !root || (format !== 'history' && roots.length !== 1) ||
-      (format !== 'serve' && requestedPort !== undefined)) {
+      (!acceptsPort && requestedPort !== undefined)) {
     throw new Error(usage);
   }
   switch (format) {
@@ -34,16 +42,15 @@ async function run(): Promise<void> {
     case 'mqtt':
       process.stdout.write(JSON.stringify(sensorMqttMessage(root)) + '\n');
       break;
+    case 'publish-mqtt':
+      publishSensorFixture(root, readPort(requestedPort ?? '1883', 1));
+      break;
     case 'history':
       await pipeline(Readable.from(sensorHistory(roots), { objectMode: false }), process.stdout);
       break;
-    case 'serve': {
-      const rawPort = requestedPort ?? '9109';
-      const port = Number(rawPort);
-      if (!/^(0|[1-9][0-9]{0,4})$/.test(rawPort) || port > 65535) throw new Error(usage);
-      process.stdout.write(await serveSensorFixture(root, port) + '\n');
+    case 'serve':
+      process.stdout.write(await serveSensorFixture(root, readPort(requestedPort ?? '9109', 0)) + '\n');
       break;
-    }
     default:
       throw new Error(usage);
   }

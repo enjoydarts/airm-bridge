@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
-import { tmpdir } from 'node:os';
+import { devNull, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import test from 'node:test';
@@ -97,6 +97,59 @@ test('prepares a bounded, non-retained MQTT descriptor without taking connection
   assert.equal(message.retain, false);
   assert.ok(Buffer.byteLength(message.payload) <= 4096);
   assert.deepEqual(JSON.parse(message.payload), JSON.parse(sensorJson(source)));
+});
+
+test('publishes one synthetic MQTT payload with fixed loopback settings and isolated client options', (t) => {
+  const root = fakeRoot(t);
+  const source = fixture(root, 'snapshot', { pm25: '0', co2: 'invalid' });
+  const publisher = join(root, 'mosquitto_pub');
+  writeFileSync(publisher, [
+    '#!/bin/sh',
+    'test -z "${XDG_CONFIG_HOME-}" && test -z "${AIRMBRIDGE_TEST_SECRET-}" || exit 2',
+    'printf "%s\\n" "$@" > "$0.args"',
+    '/bin/cat > "$0.stdin"',
+    '',
+  ].join('\n'), { mode: 0o700 });
+  const run = (...args) => spawnSync(process.execPath, [cli, ...args], {
+    encoding: 'utf8', timeout: 7000,
+    env: { ...process.env, PATH: root, XDG_CONFIG_HOME: root, AIRMBRIDGE_TEST_SECRET: 'discarded fixture' },
+  });
+  for (const args of [['--port', '0'], ['--port', '65536'], ['--port', '1e3'], ['--host', 'example.test']]) {
+    const invalid = run('publish-mqtt', '--fixture-root', source, ...args);
+    assert.equal(invalid.status, 1, invalid.stderr);
+    assert.equal(invalid.stdout, '');
+    assert.equal(existsSync(publisher + '.args'), false);
+  }
+  const invalid = run('publish-mqtt', '--fixture-root', root);
+  assert.equal(invalid.status, 1);
+  assert.equal(existsSync(publisher + '.args'), false);
+
+  const result = run('publish-mqtt', '--fixture-root', source, '--port', '21883');
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, '');
+  assert.equal(result.stderr, '');
+  assert.deepEqual(readFileSync(publisher + '.args', 'utf8').trimEnd().split('\n'), [
+    '-o', devNull, '-h', '127.0.0.1', '-p', '21883', '-V', 'mqttv311',
+    '-t', 'airm-bridge/fixtures/sensors/v1', '-q', '0', '-s',
+  ]);
+  assert.equal(readFileSync(publisher + '.stdin', 'utf8'), sensorJson(source));
+});
+
+test('reports missing and failed MQTT clients without exposing their output', (t) => {
+  const root = fakeRoot(t);
+  const source = fixture(root, 'snapshot');
+  const run = () => spawnSync(process.execPath, [cli, 'publish-mqtt', '--fixture-root', source], {
+    encoding: 'utf8', timeout: 7000, env: { ...process.env, PATH: root },
+  });
+  const missing = run();
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /Mosquitto 2\.1/);
+  writeFileSync(join(root, 'mosquitto_pub'), '#!/bin/sh\nprintf "private client detail\\n" >&2\nexit 3\n',
+    { mode: 0o700 });
+  const failed = run();
+  assert.equal(failed.status, 1);
+  assert.equal(failed.stdout, '');
+  assert.equal(failed.stderr, 'Local MQTT publish failed\n');
 });
 
 test('streams only explicitly selected history, preserving input order and enforcing the count bound', (t) => {

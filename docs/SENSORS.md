@@ -58,18 +58,17 @@ scrape_configs:
 
 ## Publish a synthetic snapshot to a local MQTT broker
 
-Subscribe to `airm-bridge/fixtures/sensors/v1` on a local test broker. The commands below use the Eclipse Mosquitto clients. Run the subscriber in one terminal and the publisher in another. [mosquitto_sub](https://mosquitto.org/man/mosquitto_sub-1.html) · [mosquitto_pub](https://mosquitto.org/man/mosquitto_pub-1.html)
+Start a local test broker on IPv4 loopback. The command uses `mosquitto_pub` from Eclipse Mosquitto 2.1 or later on `PATH`. Run the subscriber in one terminal and the publisher in another. [mosquitto_sub](https://mosquitto.org/man/mosquitto_sub-1.html) · [mosquitto_pub](https://mosquitto.org/man/mosquitto_pub-1.html)
 
 ```sh
-mosquitto_sub -h 127.0.0.1 -t airm-bridge/fixtures/sensors/v1 -q 0 -C 1
+mosquitto_sub -o /dev/null -h 127.0.0.1 -p 1883 -t airm-bridge/fixtures/sensors/v1 -q 0 -C 1
 ```
 
 ```sh
-node device/sensors/cli.ts json --fixture-root "$fixture_dir" |
-  mosquitto_pub -h 127.0.0.1 -t airm-bridge/fixtures/sensors/v1 -q 0 -s
+node device/sensors/cli.ts publish-mqtt --fixture-root "$fixture_dir" --port 1883
 ```
 
-The payload is the synthetic JSON snapshot. The example uses QoS 0 and publishes without a retained message.
+The publisher sends one synthetic JSON snapshot to `airm-bridge/fixtures/sensors/v1` at QoS 0 without retention. The broker host is `127.0.0.1` and the default port is 1883. The client receives the payload on standard input and reads an empty configuration. A failed publish or a five-second timeout exits with an error.
 
 ## Export selected snapshots
 
