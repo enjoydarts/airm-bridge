@@ -1,8 +1,9 @@
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import os
 from pathlib import Path
 import select
 import shutil
+import sqlite3
 import subprocess
 import sys
 import time
@@ -110,28 +111,44 @@ class OneShotIntegration(unittest.TestCase):
         self.assertLaunch()
 
     def test_fixture_cache_writes_stay_in_child_mount_namespace(self):
-        cache = ROOT / "weather-cache"
+        userdata = ROOT / "userdata"
+        userdata.mkdir()
+        alias = ROOT / "data"
+        alias.symlink_to(userdata)
+        cache = userdata / "weather-cache"
         cache.mkdir()
         (cache / "current").write_text("normal weather\n")
         (cache / "settings").write_text("normal settings\n")
         staged = ROOT / "fixture-cache"
         shutil.copytree(str(cache), str(staged))
+        database = userdata / "Snow2.db"
+        with closing(sqlite3.connect(str(database))) as parent_database:
+            self.assertEqual(parent_database.execute("PRAGMA journal_mode=WAL").fetchone(), ("wal",))
+            parent_database.execute("CREATE TABLE measurements (value INTEGER NOT NULL)")
+            parent_database.execute("INSERT INTO measurements VALUES (400)")
+            parent_database.commit()
 
         child_source = (
-            "import sys\n"
             "from pathlib import Path\n"
+            "import sqlite3\n"
             "import subprocess\n"
-            "cache, staged = (Path(arg) for arg in sys.argv[1:])\n"
+            "import sys\n"
+            "cache, staged, database = (Path(arg) for arg in sys.argv[1:])\n"
             "subprocess.run(['mount', '--bind', str(staged), str(cache)], check=True, timeout=5)\n"
             "assert (cache / 'current').read_text() == 'normal weather\\n'\n"
             "(cache / 'current').write_text('fixture weather\\n')\n"
             "(cache / 'supplemental').write_text('fixture only\\n')\n"
             "(cache / 'settings').unlink()\n"
+            "sensor = sqlite3.connect(str(database))\n"
+            "sensor.execute('INSERT INTO measurements VALUES (410)')\n"
+            "sensor.commit()\n"
             "print('written', flush=True)\n"
             "assert input() == 'checked'\n"
+            "assert sensor.execute('SELECT value FROM measurements ORDER BY rowid').fetchall() == [(400,), (410,), (420,)]\n"
+            "sensor.close()\n"
         )
         command = ["unshare", "--mount", "--propagation", "private", sys.executable,
-                   "-c", child_source, str(cache), str(staged)]
+                   "-c", child_source, str(alias / cache.name), str(staged), str(alias / database.name)]
 
         def check_original_cache():
             self.assertEqual((cache / "current").read_text(), "normal weather\n")
@@ -147,6 +164,11 @@ class OneShotIntegration(unittest.TestCase):
                 self.assertEqual((staged / "current").read_text(), "fixture weather\n")
                 self.assertEqual((staged / "supplemental").read_text(), "fixture only\n")
                 self.assertFalse((staged / "settings").exists())
+                with closing(sqlite3.connect(str(database))) as parent_database:
+                    self.assertEqual(parent_database.execute(
+                        "SELECT value FROM measurements ORDER BY rowid").fetchall(), [(400,), (410,)])
+                    parent_database.execute("INSERT INTO measurements VALUES (420)")
+                    parent_database.commit()
                 _, errors = child.communicate(input="checked\n", timeout=5)
                 self.assertEqual(child.returncode, 0, errors)
             finally:
@@ -154,6 +176,9 @@ class OneShotIntegration(unittest.TestCase):
                     child.kill()
                     child.communicate(timeout=5)
         check_original_cache()
+        with closing(sqlite3.connect(str(database))) as parent_database:
+            self.assertEqual(parent_database.execute(
+                "SELECT value FROM measurements ORDER BY rowid").fetchall(), [(400,), (410,), (420,)])
 
     def test_absent_marker_detaches_and_preserves_startup(self):
         with overlay():
