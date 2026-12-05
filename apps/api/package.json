@@ -1,0 +1,10 @@
+{
+  "name": "@airm-bridge/api",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@airm-bridge/contracts": "0.1.0",
+    "@airm-bridge/providers": "0.1.0"
+  }
+}

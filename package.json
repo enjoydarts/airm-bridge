@@ -1,0 +1,19 @@
+{
+  "name": "airm-bridge",
+  "private": true,
+  "type": "module",
+  "workspaces": ["apps/api", "packages/*"],
+  "engines": {"node": "^24.0.0 || ^26.0.0"},
+  "scripts": {
+    "build": "esbuild apps/api/worker.ts --bundle --platform=neutral --format=esm --external:node:crypto --outfile=dist/worker.mjs",
+    "dev": "npm run build && node apps/api/local.mjs",
+    "test": "npm run build && node --test --test-timeout=15000 tests/*.test.mjs",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.2",
+    "esbuild": "0.28.2",
+    "miniflare": "4.20260730.0",
+    "typescript": "5.9.3"
+  }
+}

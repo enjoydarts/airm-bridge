@@ -1,0 +1,30 @@
+# Fixture device API
+
+The fixture Worker models the following observed success shapes. It requires an independently generated 256-bit fixture token represented as 64 lowercase hex characters. The local runner supplies its SHA-256 digest as a Worker binding. All responses use UTF-8 JSON and `Cache-Control: no-store`.
+
+| GET path | Query | Success `data` |
+| --- | --- | --- |
+| `/daily/locate` | None | City |
+| `/daily/searchCity` | `name` | Object with a `device` array of cities |
+| `/daily/weatherNow` | `city_id` | City metadata and current weather |
+| `/daily/hourlyForecasts` | `city_id`, `metric=weather` | Hourly weather array |
+| `/daily/dailyForecasts` | `city_id`, `metric=weather` | Daily weather array |
+| `/daily/hourlyForecasts` | `city_id`, `metric=aqi_us` | Hourly US AQI array |
+| `/daily/dailyForecasts` | `city_id`, `metric=aqi_us` | Daily US AQI array |
+
+Success responses use `{"code":0,"data":...}`. The [runtime schemas and inferred types](../packages/contracts/index.ts) describe the nested weather, AQI, and city shapes. The fixed provider returns forecast data for the `locate` city and filters the captured search list by name. Search-only city IDs can be returned without accompanying weather fixtures. A search with no matching name returns an empty `device` array.
+
+The following `{code, desc}` errors define local behavior. Device handling of these codes and HTTP statuses remains a later verification step.
+
+| HTTP status | Code | Condition |
+| --- | --- | --- |
+| 400 | 1004 | Invalid, extra, or duplicate query parameter or unsupported metric |
+| 401 | 1003 | Missing or invalid fixture bearer token |
+| 404 | 1001 | Unsupported path |
+| 404 | 1005 | City lacks weather fixtures |
+| 405 | 1002 | Unsupported method |
+| 503 | 1006 | Fixture mode or its configuration unavailable |
+
+The allowlist matches the canonical path exposed by the Fetch runtime. URL parsers may resolve dot segments before the Worker sees the path.
+
+The fixture provider keeps the supplied timestamps and values verbatim, including historical discrepancies between local display time and epoch. Counts and values describe the supplied data. China-style `metric=aqi` remains outside the supported metric set. The local Worker has no upstream provider, user-owned data store, or deployment configuration.

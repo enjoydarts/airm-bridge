@@ -1,0 +1,23 @@
+{
+  "code": 0,
+  "data": {
+    "city_id": "test_bridgeville",
+    "name": "Bridgeville",
+    "name_cn": "桥镇",
+    "name_en": "Bridgeville",
+    "name_cn_tw": "橋鎮",
+    "country": "Example",
+    "country_cn": "示例",
+    "country_en": "Example",
+    "country_cn_tw": "示例",
+    "area_cn_second": "Test region",
+    "timezone": "Etc/UTC",
+    "timezone_gmt": "GMT+0:00",
+    "coordinate": {
+      "longitude": "0.00",
+      "latitude": "0.00"
+    },
+    "area_first": "Test county",
+    "area_cn_first": "Test county"
+  }
+}

@@ -1,0 +1,365 @@
+{
+  "code": 0,
+  "data": [
+    {
+      "date": "2030-01-01",
+      "timestamp": 1893456000,
+      "skycon": {
+        "datetime": "2030-01-01",
+        "value": "CLOUDY",
+        "day": "CLEAR_DAY",
+        "night": "CLEAR_NIGHT"
+      },
+      "temperature": {
+        "date": "2030-01-01",
+        "timestamp": 1893456000,
+        "max": 16,
+        "min": 8,
+        "avg": 12
+      },
+      "humidity": {
+        "date": "2030-01-01",
+        "timestamp": 1893456000,
+        "max": 0.8,
+        "min": 0.3,
+        "avg": 0.45
+      }
+    },
+    {
+      "date": "2030-01-02",
+      "timestamp": 1893542400,
+      "skycon": {
+        "datetime": "2030-01-02",
+        "value": "CLOUDY",
+        "day": "CLEAR_DAY",
+        "night": "CLEAR_NIGHT"
+      },
+      "temperature": {
+        "date": "2030-01-02",
+        "timestamp": 1893542400,
+        "max": 17,
+        "min": 8,
+        "avg": 12
+      },
+      "humidity": {
+        "date": "2030-01-02",
+        "timestamp": 1893542400,
+        "max": 0.8,
+        "min": 0.3,
+        "avg": 0.45
+      }
+    },
+    {
+      "date": "2030-01-03",
+      "timestamp": 1893628800,
+      "skycon": {
+        "datetime": "2030-01-03",
+        "value": "CLOUDY",
+        "day": "CLEAR_DAY",
+        "night": "CLEAR_NIGHT"
+      },
+      "temperature": {
+        "date": "2030-01-03",
+        "timestamp": 1893628800,
+        "max": 18,
+        "min": 8,
+        "avg": 12
+      },
+      "humidity": {
+        "date": "2030-01-03",
+        "timestamp": 1893628800,
+        "max": 0.8,
+        "min": 0.3,
+        "avg": 0.45
+      }
+    },
+    {
+      "date": "2030-01-04",
+      "timestamp": 1893715200,
+      "skycon": {
+        "datetime": "2030-01-04",
+        "value": "CLOUDY",
+        "day": "CLEAR_DAY",
+        "night": "CLEAR_NIGHT"
+      },
+      "temperature": {
+        "date": "2030-01-04",
+        "timestamp": 1893715200,
+        "max": 16,
+        "min": 8,
+        "avg": 12
+      },
+      "humidity": {
+        "date": "2030-01-04",
+        "timestamp": 1893715200,
+        "max": 0.8,
+        "min": 0.3,
+        "avg": 0.45
+      }
+    },
+    {
+      "date": "2030-01-05",
+      "timestamp": 1893801600,
+      "skycon": {
+        "datetime": "2030-01-05",
+        "value": "CLOUDY",
+        "day": "CLEAR_DAY",
+        "night": "CLEAR_NIGHT"
+      },
+      "temperature": {
+        "date": "2030-01-05",
+        "timestamp": 1893801600,
+        "max": 17,
+        "min": 8,
+        "avg": 12
+      },
+      "humidity": {
+        "date": "2030-01-05",
+        "timestamp": 1893801600,
+        "max": 0.8,
+        "min": 0.3,
+        "avg": 0.45
+      }
+    },
+    {
+      "date": "2030-01-06",
+      "timestamp": 1893888000,
+      "skycon": {
+        "datetime": "2030-01-06",
+        "value": "CLOUDY",
+        "day": "CLEAR_DAY",
+        "night": "CLEAR_NIGHT"
+      },
+      "temperature": {
+        "date": "2030-01-06",
+        "timestamp": 1893888000,
+        "max": 18,
+        "min": 8,
+        "avg": 12
+      },
+      "humidity": {
+        "date": "2030-01-06",
+        "timestamp": 1893888000,
+        "max": 0.8,
+        "min": 0.3,
+        "avg": 0.45
+      }
+    },
+    {
+      "date": "2030-01-07",
+      "timestamp": 1893974400,
+      "skycon": {
+        "datetime": "2030-01-07",
+        "value": "CLOUDY",
+        "day": "CLEAR_DAY",
+        "night": "CLEAR_NIGHT"
+      },
+      "temperature": {
+        "date": "2030-01-07",
+        "timestamp": 1893974400,
+        "max": 16,
+        "min": 8,
+        "avg": 12
+      },
+      "humidity": {
+        "date": "2030-01-07",
+        "timestamp": 1893974400,
+        "max": 0.8,
+        "min": 0.3,
+        "avg": 0.45
+      }
+    },
+    {
+      "date": "2030-01-08",
+      "timestamp": 1894060800,
+      "skycon": {
+        "datetime": "2030-01-08",
+        "value": "CLOUDY",
+        "day": "CLEAR_DAY",
+        "night": "CLEAR_NIGHT"
+      },
+      "temperature": {
+        "date": "2030-01-08",
+        "timestamp": 1894060800,
+        "max": 17,
+        "min": 8,
+        "avg": 12
+      },
+      "humidity": {
+        "date": "2030-01-08",
+        "timestamp": 1894060800,
+        "max": 0.8,
+        "min": 0.3,
+        "avg": 0.45
+      }
+    },
+    {
+      "date": "2030-01-09",
+      "timestamp": 1894147200,
+      "skycon": {
+        "datetime": "2030-01-09",
+        "value": "CLOUDY",
+        "day": "CLEAR_DAY",
+        "night": "CLEAR_NIGHT"
+      },
+      "temperature": {
+        "date": "2030-01-09",
+        "timestamp": 1894147200,
+        "max": 18,
+        "min": 8,
+        "avg": 12
+      },
+      "humidity": {
+        "date": "2030-01-09",
+        "timestamp": 1894147200,
+        "max": 0.8,
+        "min": 0.3,
+        "avg": 0.45
+      }
+    },
+    {
+      "date": "2030-01-10",
+      "timestamp": 1894233600,
+      "skycon": {
+        "datetime": "2030-01-10",
+        "value": "CLOUDY",
+        "day": "CLEAR_DAY",
+        "night": "CLEAR_NIGHT"
+      },
+      "temperature": {
+        "date": "2030-01-10",
+        "timestamp": 1894233600,
+        "max": 16,
+        "min": 8,
+        "avg": 12
+      },
+      "humidity": {
+        "date": "2030-01-10",
+        "timestamp": 1894233600,
+        "max": 0.8,
+        "min": 0.3,
+        "avg": 0.45
+      }
+    },
+    {
+      "date": "2030-01-11",
+      "timestamp": 1894320000,
+      "skycon": {
+        "datetime": "2030-01-11",
+        "value": "CLOUDY",
+        "day": "CLEAR_DAY",
+        "night": "CLEAR_NIGHT"
+      },
+      "temperature": {
+        "date": "2030-01-11",
+        "timestamp": 1894320000,
+        "max": 17,
+        "min": 8,
+        "avg": 12
+      },
+      "humidity": {
+        "date": "2030-01-11",
+        "timestamp": 1894320000,
+        "max": 0.8,
+        "min": 0.3,
+        "avg": 0.45
+      }
+    },
+    {
+      "date": "2030-01-12",
+      "timestamp": 1894406400,
+      "skycon": {
+        "datetime": "2030-01-12",
+        "value": "CLOUDY",
+        "day": "CLEAR_DAY",
+        "night": "CLEAR_NIGHT"
+      },
+      "temperature": {
+        "date": "2030-01-12",
+        "timestamp": 1894406400,
+        "max": 18,
+        "min": 8,
+        "avg": 12
+      },
+      "humidity": {
+        "date": "2030-01-12",
+        "timestamp": 1894406400,
+        "max": 0.8,
+        "min": 0.3,
+        "avg": 0.45
+      }
+    },
+    {
+      "date": "2030-01-13",
+      "timestamp": 1894492800,
+      "skycon": {
+        "datetime": "2030-01-13",
+        "value": "CLOUDY",
+        "day": "CLEAR_DAY",
+        "night": "CLEAR_NIGHT"
+      },
+      "temperature": {
+        "date": "2030-01-13",
+        "timestamp": 1894492800,
+        "max": 16,
+        "min": 8,
+        "avg": 12
+      },
+      "humidity": {
+        "date": "2030-01-13",
+        "timestamp": 1894492800,
+        "max": 0.8,
+        "min": 0.3,
+        "avg": 0.45
+      }
+    },
+    {
+      "date": "2030-01-14",
+      "timestamp": 1894579200,
+      "skycon": {
+        "datetime": "2030-01-14",
+        "value": "CLOUDY",
+        "day": "CLEAR_DAY",
+        "night": "CLEAR_NIGHT"
+      },
+      "temperature": {
+        "date": "2030-01-14",
+        "timestamp": 1894579200,
+        "max": 17,
+        "min": 8,
+        "avg": 12
+      },
+      "humidity": {
+        "date": "2030-01-14",
+        "timestamp": 1894579200,
+        "max": 0.8,
+        "min": 0.3,
+        "avg": 0.45
+      }
+    },
+    {
+      "date": "2030-01-15",
+      "timestamp": 1894665600,
+      "skycon": {
+        "datetime": "2030-01-15",
+        "value": "CLOUDY",
+        "day": "CLEAR_DAY",
+        "night": "CLEAR_NIGHT"
+      },
+      "temperature": {
+        "date": "2030-01-15",
+        "timestamp": 1894665600,
+        "max": 18,
+        "min": 8,
+        "avg": 12
+      },
+      "humidity": {
+        "date": "2030-01-15",
+        "timestamp": 1894665600,
+        "max": 0.8,
+        "min": 0.3,
+        "avg": 0.45
+      }
+    }
+  ]
+}

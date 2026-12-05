@@ -1,0 +1,6 @@
+**
+!device/build/Dockerfile
+!device/hook/
+!device/hook/**
+!device/scripts/
+!device/scripts/**

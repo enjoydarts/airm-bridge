@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+"""Run the Qt laboratory against disposable loopback HTTPS servers."""
+
+import contextlib
+import datetime
+import http.server
+import os
+import pathlib
+import ssl
+import subprocess
+import tempfile
+import threading
+
+BODY = b"fixture-ok\n"
+TOKEN = "Bearer " + "a" * 64
+MARKER = "airm-bridge: observed Qt GET\n"
+
+
+def openssl(*args):
+    result = subprocess.run(
+        ["openssl"] + list(args), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        universal_newlines=True, check=False,
+    )
+    if result.returncode:
+        raise RuntimeError(result.stderr)
+
+
+def certificates(directory):
+    ca = directory / "ca.pem"
+    key = directory / "ca.key"
+    openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-sha256", "-days", "7",
+            "-subj", "/CN=AirM-Bridge ephemeral lab CA", "-keyout", str(key), "-out", str(ca))
+    index = directory / "index"
+    index.write_text("")
+    serial = directory / "serial"
+    serial.write_text("01\n")
+    config = directory / "openssl.cnf"
+    config.write_text(
+        "[ca]\ndefault_ca=local\n[local]\n"
+        "database={}\nserial={}\nnew_certs_dir={}\n"
+        "default_md=sha256\npolicy=names\nunique_subject=no\n"
+        "[names]\ncommonName=supplied\n".format(index, serial, directory)
+    )
+    for name, alt in [("valid", "IP:127.0.0.1"), ("wrong-host", "DNS:wrong.example.test"),
+                      ("expired", "IP:127.0.0.1"), ("self-signed", "IP:127.0.0.1")]:
+        private = str(directory / (name + ".key"))
+        csr = str(directory / (name + ".csr"))
+        cert = str(directory / (name + ".pem"))
+        ext = directory / "extensions"
+        ext.write_text("subjectAltName=" + alt + "\nextendedKeyUsage=serverAuth\n")
+        openssl("req", "-new", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=AirM-Bridge lab",
+                "-keyout", private, "-out", csr)
+        if name == "self-signed":
+            openssl("x509", "-req", "-in", csr, "-signkey", private, "-days", "1",
+                    "-extfile", str(ext), "-out", cert)
+        elif name == "expired":
+            now = datetime.datetime.utcnow()
+            start = (now - datetime.timedelta(days=2)).strftime("%Y%m%d%H%M%SZ")
+            end = (now - datetime.timedelta(days=1)).strftime("%Y%m%d%H%M%SZ")
+            openssl("ca", "-batch", "-config", str(config), "-cert", str(ca), "-keyfile", str(key),
+                    "-in", csr, "-startdate", start, "-enddate", end, "-extfile", str(ext), "-out", cert)
+        else:
+            openssl("x509", "-req", "-in", csr, "-CA", str(ca), "-CAkey", str(key),
+                    "-CAcreateserial", "-days", "1", "-extfile", str(ext), "-out", cert)
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.server.paths.append(self.path)
+        source_headers = {
+            "app-sign": "mock-source-sign", "Cookie": "mock=source", "X-Device-Id": "mock-source-device",
+        }
+        headers = self.headers
+        if self.path == "/outside-allowlist":
+            valid = (headers.get("Authorization") == "Bearer mock-source-authorization"
+                     and all(headers.get(header) == value for header, value in source_headers.items()))
+        else:
+            valid = (self.path == "/daily/locate" and headers.get("Authorization") == TOKEN
+                     and all(headers.get(header) is None for header in source_headers))
+        if not valid:
+            self.send_error(400)
+            return
+        if self.server.redirect:
+            self.send_response(302)
+            self.send_header("Location", "/redirect-target")
+            self.end_headers()
+            return
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(BODY)))
+        self.end_headers()
+        self.wfile.write(BODY)
+
+    def log_message(self, *_args):
+        pass
+
+
+@contextlib.contextmanager
+def server(directory, cert, redirect):
+    with http.server.HTTPServer(("127.0.0.1", 0), Handler) as instance:
+        instance.paths = []
+        instance.redirect = redirect
+        context = ssl.SSLContext(ssl.PROTOCOL_TLSv1_2)
+        context.load_cert_chain(str(directory / (cert + ".pem")), str(directory / (cert + ".key")))
+        instance.socket = context.wrap_socket(instance.socket, server_side=True)
+        thread = threading.Thread(target=instance.serve_forever)
+        thread.start()
+        try:
+            yield instance
+        finally:
+            instance.shutdown()
+            thread.join()
+
+
+def check(directory, cert, expected, preload):
+    with server(directory, cert, expected == "redirect") as instance:
+        env = dict(os.environ)
+        if preload:
+            env["LD_PRELOAD"] = str(pathlib.Path("libairm-observe.so").resolve())
+        else:
+            env.pop("LD_PRELOAD", None)
+        result = subprocess.run(
+            ["./airm-lab", "https://127.0.0.1:{}".format(instance.server_port),
+             str(directory / "ca.pem"), expected],
+            env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            universal_newlines=True, timeout=10, check=False,
+        )
+        marker = MARKER if preload else ""
+        if result.returncode or result.stderr != marker:
+            raise RuntimeError("{} {} preload={}: {}".format(cert, expected, preload, result.stderr))
+        if expected.startswith("tls-"):
+            paths = []
+        else:
+            paths = ["/outside-allowlist" if expected == "passthrough" else "/daily/locate"]
+        if instance.paths != paths:
+            raise RuntimeError("Unexpected loopback requests {}".format(instance.paths))
+        print("{} {} preload={}: pass".format(cert, expected, preload))
+
+
+def main():
+    with tempfile.TemporaryDirectory() as temporary:
+        directory = pathlib.Path(temporary)
+        certificates(directory)
+        check(directory, "valid", "success", False)
+        check(directory, "valid", "success", True)
+        check(directory, "valid", "passthrough", False)
+        check(directory, "valid", "passthrough", True)
+        check(directory, "valid", "redirect", True)
+        for invalid in ("wrong-host", "expired", "self-signed"):
+            check(directory, invalid, "tls-" + invalid, True)
+
+
+if __name__ == "__main__":
+    main()

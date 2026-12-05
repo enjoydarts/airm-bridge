@@ -1,0 +1,26 @@
+{
+  "code": 0,
+  "data": {
+    "city_id": "test_bridgeville",
+    "city": {
+      "enAddress": {
+        "country": "Example"
+      },
+      "timezone": "Etc/UTC",
+      "timezoneFmt": "UTC+0"
+    },
+    "weather": {
+      "pub_time": 1893456000,
+      "skycon": "CLOUDY",
+      "temp_max": 16,
+      "temp_min": 8,
+      "temperature": 10,
+      "aqi": 17,
+      "aqi_us": 21,
+      "ultraviolet": 0,
+      "vehicle_limit": {
+        "type": "city_unlimited"
+      }
+    }
+  }
+}

@@ -1,0 +1,13 @@
+/airm-bridge-spec/
+/.airm-internal/
+node_modules/
+dist/
+build-output/
+.wrangler/
+.env
+.env.*
+.dev.vars
+.dev.vars.*
+*.pem
+*.key
+.DS_Store
