@@ -1,6 +1,7 @@
 #include "compatibility-path.h"
 #ifdef AIRM_DEVICE_OBSERVATION
 #include "observation-gate.h"
+#include <exception>
 #endif
 
 #include <QNetworkAccessManager>
@@ -18,8 +19,12 @@ QNetworkReply *QNetworkAccessManager::get(const QNetworkRequest &request)
     if (!original) std::abort();
 
 #ifdef AIRM_DEVICE_OBSERVATION
-    if (const auto path = airm_bridge::compatibilityPath(request.url())) {
-        airm_bridge::recordDeviceObservation(path);
+    try {
+        if (const auto path = airm_bridge::compatibilityPath(request.url())) {
+            airm_bridge::recordDeviceObservation(path);
+        }
+    } catch (const std::exception &) {
+        // An observation failure must leave request handling with Qt.
     }
 #else
     // The lab executable opts in through this marker.
