@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createInterface } from 'node:readline';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
@@ -120,4 +123,97 @@ test('the CLI requires an explicit fixture root and writes fixture history to st
   assert.equal(result.stderr, '');
   assert.deepEqual(result.stdout.trimEnd().split('\n').map((line) => JSON.parse(line).capturedAt),
     [capturedAt, capturedAt]);
+});
+
+async function startFixtureServer(t, source) {
+  const child = spawn(process.execPath, [cli, 'serve', '--fixture-root', source, '--port', '0'], {
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const closed = once(child, 'close');
+  let stderr = '';
+  child.stderr.setEncoding('utf8').on('data', (line) => { stderr += line; });
+  const output = createInterface({ input: child.stdout });
+  t.after(async () => {
+    child.kill('SIGTERM');
+    await closed;
+  });
+  const announced = await Promise.race([
+    once(output, 'line').then(([line]) => line),
+    closed.then(() => { throw new Error('Fixture server exited: ' + stderr); }),
+  ]);
+  const address = new URL(announced);
+  assert.equal(address.protocol, 'http:');
+  assert.equal(address.hostname, '127.0.0.1');
+  assert.notEqual(address.port, '0');
+  return address;
+}
+
+test('the fixture server serves the sensor contract and a Prometheus scrape over IPv4 loopback', async (t) => {
+  const source = fixture(fakeRoot(t), 'snapshot', { pm25: '0', light: 'invalid' });
+  const address = await startFixtureServer(t, source);
+  const sensors = await fetch(new URL('/api/v1/sensors', address));
+  assert.equal(sensors.status, 200);
+  assert.equal(sensors.headers.get('content-type'), 'application/json; charset=utf-8');
+  assert.equal(sensors.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(await sensors.json(), loadSensorFixture(source));
+
+  const initial = await fetch(new URL('/metrics', address));
+  assert.equal(initial.status, 200);
+  assert.equal(initial.headers.get('content-type'), 'text/plain; version=0.0.4; charset=utf-8');
+  assert.equal(await initial.text(), sensorPrometheus(source));
+
+  writeFileSync(join(source, 'readings', 'pm25'), '1.25');
+  const updated = await fetch(new URL('/metrics', address));
+  assert.match(await updated.text(), /^airm_bridge_fixture_sensor_raw\{sensor="pm25"\} 1\.25$/m);
+});
+
+test('the fixture server rejects other hosts, methods, and paths and reports invalid snapshots', async (t) => {
+  const source = fixture(fakeRoot(t), 'snapshot');
+  const address = await startFixtureServer(t, source);
+  await new Promise((resolve, reject) => {
+    const attempt = request(new URL('/metrics', address), { headers: { Host: 'other.example.test' } },
+      (response) => {
+        response.resume();
+        response.once('end', () => {
+          try {
+            assert.equal(response.statusCode, 421);
+            resolve();
+          } catch (error) {
+            reject(error);
+          }
+        });
+      });
+    attempt.once('error', reject);
+    attempt.end();
+  });
+
+  const wrongMethod = await fetch(new URL('/metrics', address), { method: 'POST' });
+  assert.equal(wrongMethod.status, 405);
+  assert.equal(wrongMethod.headers.get('allow'), 'GET');
+  await wrongMethod.text();
+
+  for (const path of ['/health', '/metrics?host=example.test', '/api/v1/sensors/']) {
+    const outside = await fetch(new URL(path, address));
+    assert.equal(outside.status, 404);
+    await outside.text();
+  }
+
+  writeFileSync(join(source, 'snapshot.json'), 'private-invalid-marker');
+  const invalid = await fetch(new URL('/api/v1/sensors', address));
+  assert.equal(invalid.status, 503);
+  assert.deepEqual(await invalid.json(), { error: 'Synthetic sensor fixture unavailable' });
+});
+
+test('the fixture server requires a valid synthetic root and a valid port before listening', (t) => {
+  const source = fixture(fakeRoot(t), 'snapshot');
+  for (const args of [
+    ['serve', '--fixture-root', source, '--port', '65536'],
+    ['serve', '--fixture-root', source, '--port', '1e3'],
+    ['serve', '--fixture-root', join(source, 'readings'), '--port', '0'],
+    ['json', '--fixture-root', source, '--port', '0'],
+  ]) {
+    const failed = spawnSync(process.execPath, [cli, ...args], { encoding: 'utf8', timeout: 3000 });
+    assert.equal(failed.status, 1, failed.stderr);
+    assert.equal(failed.stdout, '');
+  }
 });

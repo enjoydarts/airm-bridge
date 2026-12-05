@@ -1,6 +1,6 @@
 # Synthetic sensor exports
 
-Phase 8 explores how AirM-Bridge could represent indoor measurements. The local tool reads explicitly selected synthetic fixtures and writes JSON, Prometheus text, an MQTT publish descriptor, or newline-delimited JSON to stdout. It uses Node.js 24 or 26 and built-in modules.
+Phase 8 explores how AirM-Bridge could represent indoor measurements. The local tool reads explicitly selected synthetic fixtures and writes JSON, Prometheus text, an MQTT publish descriptor, or newline-delimited JSON to stdout. The same snapshot and metrics formats are available from a local HTTP listener. It uses Node.js 24 or 26 and built-in modules.
 
 **Prior device observation.** The owner's CGS2 on firmware `4.5.6_0175` exposed small files named `temperature`, `humidity`, `co2`, `pm25`, `pm10`, `tvoc`, `etvoc`, `noise`, `pmv`, `light`, and `battery`. Physical units, scaling, calibration, update rates, and file consistency are unverified. The synthetic decimal format below is a local fixture contract.
 
@@ -32,6 +32,45 @@ node device/sensors/cli.ts mqtt --fixture-root "$fixture_dir"
 
 The functions in `device/sensors/export.ts` expose the same operations to local TypeScript callers.
 
+## Serve JSON and scrape metrics
+
+```sh
+node device/sensors/cli.ts serve --fixture-root "$fixture_dir" --port 9109
+```
+
+The server prints its URL when ready. It listens on IPv4 loopback and accepts the exact bound loopback host. The default port is 9109. Port 0 asks the operating system to choose an available port.
+
+| Request | Response |
+| --- | --- |
+| `GET /api/v1/sensors` | The same snapshot as the `json` command, including missing and invalid reading statuses. |
+| `GET /metrics` | Prometheus exposition text 0.0.4 with the same samples as the `prometheus` command. |
+
+The server reads the selected fixture for each request. Keep that fixture directory stable during a read. An invalid snapshot returns HTTP 503. The HTTP response uses `Cache-Control: no-store`.
+
+From the same host, read a snapshot with `curl --fail http://127.0.0.1:9109/api/v1/sensors`. Run Prometheus in the same network namespace and use this scrape configuration. [Prometheus getting started](https://prometheus.io/docs/prometheus/latest/getting_started/)
+
+```yaml
+scrape_configs:
+  - job_name: airm-bridge-fixture
+    static_configs:
+      - targets: ["127.0.0.1:9109"]
+```
+
+## Publish a synthetic snapshot to a local MQTT broker
+
+Subscribe to `airm-bridge/fixtures/sensors/v1` on a local test broker. The commands below use the Eclipse Mosquitto clients. Run the subscriber in one terminal and the publisher in another. [mosquitto_sub](https://mosquitto.org/man/mosquitto_sub-1.html) · [mosquitto_pub](https://mosquitto.org/man/mosquitto_pub-1.html)
+
+```sh
+mosquitto_sub -h 127.0.0.1 -t airm-bridge/fixtures/sensors/v1 -q 0 -C 1
+```
+
+```sh
+node device/sensors/cli.ts json --fixture-root "$fixture_dir" |
+  mosquitto_pub -h 127.0.0.1 -t airm-bridge/fixtures/sensors/v1 -q 0 -s
+```
+
+The payload is the synthetic JSON snapshot. The example uses QoS 0 and publishes without a retained message.
+
 ## Export selected snapshots
 
 ```sh
@@ -49,4 +88,6 @@ node --test tests/sensor-export.test.mjs
 ./node_modules/.bin/tsc -p device/sensors/tsconfig.json
 ```
 
-**Local result.** Synthetic tests exercise the filename allowlist, fallback statuses, input bounds, and all output formats. Live sensor reads, polling, SQLite access, broker delivery, and storage require separate owner approval and physical validation. The next device gate is to verify the actual byte format, units, scale, cadence, and concurrent-read behavior on the scoped device before defining a live export contract.
+**Local result.** Synthetic tests exercise the filename allowlist, fallback statuses, input bounds, all output formats, and both HTTP routes through the CLI. An isolated Prometheus instance scraped a zero reading, omitted an invalid reading, and observed an updated fixture value. An isolated Mosquitto subscriber received the expected synthetic JSON at QoS 0. A later subscriber received no retained message.
+
+Live sensor reads, polling, SQLite access, delivery of live samples, and storage require separate owner approval and physical validation. The next device gate is to verify the actual byte format, units, scale, cadence, and concurrent-read behavior on the scoped device before defining a live export contract.
