@@ -60,6 +60,8 @@ function retryAfterMs(value: string | null, now: number): number {
 }
 
 export function createOpenMeteoCache(options: CacheOptions) {
+  // Call the Workers global fetch without using the options object as its receiver.
+  const { fetch: fetchUpstream } = options;
   const entries = new Map<string, CacheEntry>();
   const rateLimitedUntil = new Map<string, number>();
 
@@ -89,11 +91,11 @@ export function createOpenMeteoCache(options: CacheOptions) {
       }, options.timeoutMs);
     });
     const network = async () => {
-      const response = await options.fetch(url, {
+      const response = await fetchUpstream(url, {
         method: 'GET',
         headers: { Accept: 'application/json' },
         credentials: 'omit',
-        redirect: 'error',
+        redirect: 'manual',
         signal: controller.signal,
       });
       if (!response.ok) {

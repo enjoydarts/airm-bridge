@@ -53,7 +53,7 @@ test('weather provides localized timestamps, Celsius, humidity fractions, and th
       assert.equal(url.searchParams.get('past_days'), '1');
       assert.equal(url.searchParams.get('forecast_days'), '16');
       assert.equal(init.method, 'GET');
-      assert.equal(init.redirect, 'error');
+      assert.equal(init.redirect, 'manual');
       assert.equal(init.credentials, 'omit');
       assert.equal(new Headers(init.headers).get('authorization'), null);
       return weather({
