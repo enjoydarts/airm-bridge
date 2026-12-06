@@ -12,19 +12,31 @@ On Linux with `flock` and procfs, the installer locks the managed directory and 
 
 ## Prepare and verify a signed bundle
 
-Build the [device-scoped observer](DEVICE_LAB.md#device-scoped-observation-build) with the privately approved stock application SHA-256. Audit the resulting `build-output/device-observer/libairm-device-observe.so` in the ARM64 toolchain, and copy it to a private input directory as `libairm-observe.so`. The directory can also contain an audited `airm-bridge-agent` when available. Record the project revision, toolchain image, Qt source archive digest, and ABI and SHA-256 results for the staged artifacts. Keep the matching stock digest, binaries, and manifest private.
+Build the device-scoped observer with the privately approved stock application SHA-256. Audit the resulting `build-output/device-observer/libairm-device-observe.so` in the ARM64 toolchain, and copy it to a private input directory as `libairm-observe.so`. The directory can also contain an audited `airm-bridge-agent` when available. Keep the matching stock digest, binaries, and manifest private. [Device-scoped observation build](DEVICE_LAB.md#device-scoped-observation-build)
 
 Run the bundle tool with the project's supported Node.js version. It creates a new directory with the project artifacts, a canonical manifest, and a detached Ed25519 signature. The signing key is an owner-only Ed25519 PEM private key. Keep the key offline and outside the bundle. [Node.js signature API](https://nodejs.org/docs/latest-v24.x/api/crypto.html#cryptosignalgorithm-data-key-callback)
 
 ```sh
 node device/scripts/release/bundle.ts create \
   "$build_dir" "$bundle_dir" "$stock_sha256" "$release_private_pem"
+```
 
+Obtain the Ed25519 public key in PEM format and its expected SHA-256 fingerprint from a source trusted by the owner and independent of the bundle. Use Bash and OpenSSL to print the fingerprint of the public key's DER-encoded SubjectPublicKeyInfo. Compare the hexadecimal digest with the expected value and proceed to bundle verification only if the command succeeds and the digests match. [OpenSSL pkey](https://docs.openssl.org/3.5/man1/openssl-pkey/) · [OpenSSL dgst](https://docs.openssl.org/3.5/man1/openssl-dgst/)
+
+```bash
+(
+  set -o pipefail
+  openssl pkey -pubin -in "$independently_trusted_public_pem" -pubout -outform DER |
+    openssl dgst -sha256
+)
+```
+
+```sh
 manifest_sha256=$(node device/scripts/release/bundle.ts verify \
   "$bundle_dir" "$independently_trusted_public_pem")
 ```
 
-The release operator obtains the PEM public key through a trusted channel independently of the bundle. Verification checks the signature, supported target, exact file list, and contents. A successful verification prints just the SHA-256 pin for the installer. The installer checks that pin and the artifact digests again during staging. Keep each verified bundle and its pin together when transferring it to the staging environment.
+Verification checks the signature, supported target, exact file list, and contents. A successful verification prints just the manifest SHA-256 pin for the installer. The installer checks that pin and the artifact digests again during staging. Keep each verified bundle and its pin together when transferring it to the staging environment.
 
 ## Exercise the lifecycle in a disposable device root
 
@@ -66,6 +78,6 @@ sha256sum "$name.tar.gz"
 
 ## Prepare redistribution notices
 
-The signed device bundle uses a fixed file list. Place distribution notices and any corresponding source materials alongside the bundle. Publish checksums and build provenance that exclude private device information. Confirm the trusted signing key independently of the distribution.
+An observer-only signed device bundle contains the project's compiled ARM64 `libairm-observe.so`, `manifest`, and `manifest.sig`. Place distribution notices and any corresponding source materials alongside the bundle. For the exact build candidate, record the full reviewed source commit and source archive SHA-256, toolchain image digest, Qt source version and archive SHA-256, build profile, and the SHA-256 of each compiled artifact copied into the bundle. Keep the ELF architecture, shared library dependencies, required symbol versions, and loader audit results with the build record. Exclude private device information from published checksums and provenance.
 
-The observer loads Qt Core, Qt Network, and the target's C and C++ runtimes as shared libraries. Review the license texts, notices, corresponding source, and library replacement requirements for the planned distribution. Check replacement in the supported runtime with an ABI-compatible build of the library. The fixture integration image ships Qt 5.14.2 and OpenSSL 1.1 libraries. A container distribution needs its own inventory of packages and corresponding source. [AirM-Bridge license](../LICENSE) · [Qt 5.14.2 LGPLv3 text](https://github.com/qt/qtbase/blob/v5.14.2/LICENSE.LGPL3) · [Qt open-source obligations](https://www.qt.io/development/open-source-lgpl-obligations) · [GCC runtime exception](https://gcc.gnu.org/onlinedocs/libstdc%2B%2B/manual/license.html) · [OpenSSL licensing](https://openssl-library.org/source/license/)
+Qt Core, Qt Network, and the C and C++ runtimes are shared libraries supplied by the target runtime. Use the candidate's ELF and loader results to identify the libraries it needs. Review the license texts, notices, corresponding source, and library replacement requirements for the planned distribution. Check replacement in the supported runtime with an ABI-compatible build of the library. The fixture integration image ships Qt 5.14.2 and OpenSSL 1.1 libraries. A container distribution needs its own inventory of packages and corresponding source. [AirM-Bridge license](../LICENSE) · [Qt 5.14.2 LGPLv3 text](https://github.com/qt/qtbase/blob/v5.14.2/LICENSE.LGPL3) · [Qt open-source obligations](https://www.qt.io/development/open-source-lgpl-obligations) · [GCC runtime exception](https://gcc.gnu.org/onlinedocs/libstdc%2B%2B/manual/license.html) · [OpenSSL licensing](https://openssl-library.org/source/license/)
