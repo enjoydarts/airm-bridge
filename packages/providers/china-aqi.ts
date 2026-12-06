@@ -71,3 +71,73 @@ export function calculateChinaAqi(period: AveragingPeriod, concentrations: China
   }
   return index;
 }
+
+function roundedMeanConcentration(
+  hours: readonly (ChinaAqiConcentrations | null)[],
+  pollutant: Pollutant,
+  minimumHours: number,
+): number | null {
+  let total = 0n;
+  let scale = 0;
+  let count = 0;
+  for (const hour of hours) {
+    const value = hour?.[pollutant];
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) continue;
+
+    // Accumulate decimal values exactly so a binary sum cannot turn a tie into an exceedance.
+    const [decimal = '0', exponent = '0'] = value.toString().split('e');
+    const point = decimal.indexOf('.');
+    const decimalPlaces = point === -1 ? 0 : decimal.length - point - 1;
+    const valueScale = decimalPlaces - Number(exponent);
+    if (valueScale > scale) {
+      total *= 10n ** BigInt(valueScale - scale);
+      scale = valueScale;
+    }
+    total += BigInt(decimal.replace('.', '')) * 10n ** BigInt(scale - valueScale);
+    count++;
+  }
+  if (count < minimumHours) return null;
+
+  const quantum = pollutant === 'co' ? 100n : 1n;
+  const divisor = 10n ** BigInt(scale) * BigInt(count) * quantum;
+  const lower = total / divisor;
+  const doubledRemainder = 2n * (total % divisor);
+  const roundUp = doubledRemainder > divisor || (doubledRemainder === divisor && lower % 2n !== 0n);
+  return Number((lower + BigInt(roundUp)) * quantum);
+}
+
+/**
+ * Offline calculation for one natural day's quality-checked hourly means.
+ * Supply 24 slots for hours ending at 01:00 through 24:00. Use null for
+ * unavailable hours or pollutants. Concentrations must meet GB 3095's
+ * reference-state requirements. The area class selects the ozone limit.
+ */
+export function calculateDailyChinaAqiFromHourlyMeans(
+  hours: readonly (ChinaAqiConcentrations | null)[],
+  areaClass: 1 | 2,
+): number | null {
+  if (hours.length !== 24 || (areaClass !== 1 && areaClass !== 2)) return null;
+
+  let validOzoneWindows = 0;
+  let maximumOzone = 0;
+  // GB 3095 Table 4 and HJ 663 Appendix A.1. Each window stays within the day.
+  for (let endHour = 8; endHour <= 24; endHour++) {
+    const mean = roundedMeanConcentration(hours.slice(endHour - 8, endHour), 'o3', 6);
+    if (mean === null) continue;
+    maximumOzone = Math.max(maximumOzone, mean);
+    validOzoneWindows++;
+  }
+
+  // HJ 663 §6.1.2 and §6.3.3. GB 3095 Table 1 supplies the applicable limit.
+  const ozoneLimit = areaClass === 1 ? 100 : 160;
+  if (validOzoneWindows < 14 && maximumOzone <= ozoneLimit) return null;
+
+  return calculateChinaAqi('daily', {
+    so2: roundedMeanConcentration(hours, 'so2', 20),
+    no2: roundedMeanConcentration(hours, 'no2', 20),
+    co: roundedMeanConcentration(hours, 'co', 20),
+    o3: maximumOzone,
+    pm10: roundedMeanConcentration(hours, 'pm10', 20),
+    pm2_5: roundedMeanConcentration(hours, 'pm2_5', 20),
+  });
+}

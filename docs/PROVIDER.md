@@ -20,4 +20,8 @@ import { calculateChinaAqi } from './packages/providers/index.ts';
 calculateChinaAqi('hourly', { so2: 8, no2: 22, co: 650, o3: 49, pm10: 20, pm2_5: 35 }); // 50
 ```
 
+`calculateDailyChinaAqiFromHourlyMeans(hours, areaClass)` accepts 24 slots from one natural day, in the order of hours ending at 01:00 through 24:00. Supply quality-checked one-hour means in µg/m³, including CO. Use `null` for an unavailable hour or pollutant. Normalize gaseous concentrations to the GB 3095 reference conditions of 298.15 K and 101.325 kPa and use ambient concentrations for particulate matter. [GB 3095–2026](https://www.mee.gov.cn/ywgz/fgbz/bz/bzwb/dqhjbh/dqhjzlbz/202602/t20260225_1144419.shtml)
+
+Each of the five daily means requires at least 20 valid hourly means for its pollutant. The ozone calculation considers 17 eight-hour windows ending from 08:00 through 24:00, each with at least six valid hours. A day with fewer than 14 valid windows qualifies only if the rounded maximum exceeds the ozone limit of the selected area class (100 µg/m³ for class 1 or 160 µg/m³ for class 2). The result requires all six daily concentrations. [HJ 663–2026](https://www.mee.gov.cn/ywgz/fgbz/bz/bzwb/jcffbz/202602/t20260225_1144459.shtml) · [GB 3095–2026](https://www.mee.gov.cn/ywgz/fgbz/bz/bzwb/dqhjbh/dqhjzlbz/202602/t20260225_1144419.shtml)
+
 Open-Meteo supplies instantaneous concentrations at hourly timestamps. The live device API therefore returns `aqi: null` and supports the provider's US AQI through `aqi_us`. [Open-Meteo Air Quality API](https://open-meteo.com/en/docs/air-quality-api#hourly-parameter-definition)
