@@ -15,6 +15,31 @@ const production = {
   AIRMBRIDGE_PRODUCTION_RATE_NAMESPACE: '1234503',
 };
 
+test('Vistink polling requires a complete opt-in on the selected management stage', () => {
+  const optIn = {
+    AIRMBRIDGE_VISTINK_LOCATION_STAGING: 'true',
+    AIRMBRIDGE_VISTINK_LOCATION_STAGING_ORIGIN: 'https://vistink.example',
+    AIRMBRIDGE_VISTINK_LOCATION_STAGING_DEVICE_ID: 'synthetic-device',
+    AIRMBRIDGE_VISTINK_LOCATION_STAGING_TIMEZONE: 'Asia/Tokyo',
+  };
+  const env = { ...staging, ...production, ...optIn };
+  assert.deepEqual(cloudflareTarget('staging-web', env).vistinkLocation, {
+    origin: 'https://vistink.example',
+    deviceId: 'synthetic-device',
+    timezone: 'Asia/Tokyo',
+  });
+  for (const target of ['staging-device', 'production-web', 'production-device', 'local-web']) {
+    assert.equal(cloudflareTarget(target, env).vistinkLocation, null);
+  }
+  assert.equal(cloudflareTarget('staging-web', staging).vistinkLocation, null);
+  assert.throws(() => cloudflareTarget('staging-web', {
+    ...env, AIRMBRIDGE_VISTINK_LOCATION_STAGING_ORIGIN: 'https://vistink.example/v1/location',
+  }), /ORIGIN/u);
+  assert.throws(() => cloudflareTarget('staging-web', {
+    ...env, AIRMBRIDGE_VISTINK_LOCATION_STAGING_TIMEZONE: 'invalid/timezone',
+  }), /TIMEZONE/u);
+});
+
 test('local target is safe to evaluate without Cloudflare settings', () => {
   const target = cloudflareTarget(undefined, {});
   assert.equal(target.stage, 'local');

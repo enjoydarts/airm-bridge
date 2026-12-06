@@ -1,4 +1,4 @@
-import { bindings, defineConfig } from 'cf/config';
+import { bindings, defineConfig, triggers } from 'cf/config';
 import { cloudflareTarget } from '../../deployment/cloudflare-target.ts';
 import { stagingFixtureTarget } from '../../deployment/staging-fixtures.ts';
 
@@ -42,6 +42,9 @@ export default defineConfig(({ mode, isPreview }) => {
       workersDev: target.workersDev,
       previewUrls: false,
       observability,
+      ...(target.role === 'web' ? {
+        triggers: target.vistinkLocation ? [triggers.scheduled({ schedule: '*/5 * * * *' })] : [],
+      } : {}),
       env: {
         MODE: bindings.text(target.role),
         ORIGIN: bindings.text(target.origin),
@@ -54,6 +57,13 @@ export default defineConfig(({ mode, isPreview }) => {
           ADMIN_OWNER_ID: bindings.secret(),
           ADMIN_LOGIN_SHA256: bindings.secret(),
           ADMIN_SESSION_KEY_HEX: bindings.secret(),
+        } : {}),
+        ...(target.vistinkLocation ? {
+          VISTINK_LOCATION_ORIGIN: bindings.text(target.vistinkLocation.origin),
+          VISTINK_LOCATION_DEVICE_ID: bindings.text(target.vistinkLocation.deviceId),
+          VISTINK_LOCATION_TIMEZONE: bindings.text(target.vistinkLocation.timezone),
+          VISTINK_LOCATION_READ_TOKEN: bindings.secret(),
+          VISTINK_LOCATION_SYNC_TOKEN: bindings.secret(),
         } : {}),
         ...(target.hongKongEpdPreview ? {
           HK_EPD_PREVIEW_LOCATION_ID: bindings.text(target.hongKongEpdPreview.locationId),

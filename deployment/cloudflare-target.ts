@@ -8,6 +8,8 @@ const ratePattern = /^[1-9][0-9]{0,14}$/u;
 const workersOrigin = /^https:\/\/[a-z0-9-]+\.[a-z0-9-]+\.workers\.dev$/u;
 const previewLocationId = /^[A-Za-z0-9_-]{1,128}$/u;
 const previewStation = /^[^\p{Cc}\uFFFD]{1,128}$/u;
+const bareHttpsOrigin = /^https:\/\/[^/?#\s]+$/u;
+const timezoneName = /^[A-Za-z][A-Za-z0-9_+-]*(?:\/[A-Za-z0-9_+-]+)*$/u;
 
 function need(env: Environment, name: string, format: RegExp, expected = 'a valid value') {
   const value = env[name];
@@ -23,6 +25,25 @@ function selectedMode(mode: string | undefined): [Stage, Role] {
     throw new Error('Select local-web, local-device, staging-web, staging-device, production-web, or production-device.');
   }
   return [stage, role];
+}
+
+function vistinkLocationTarget(stage: Stage, role: Role, env: Environment) {
+  const prefix = `AIRMBRIDGE_VISTINK_LOCATION_${stage.toUpperCase()}`;
+  if (stage === 'local' || role !== 'web' || env[prefix] !== 'true') return null;
+
+  const origin = need(env, `${prefix}_ORIGIN`, bareHttpsOrigin, 'a bare HTTPS origin');
+  const parsedOrigin = URL.canParse(origin) ? new URL(origin) : null;
+  if (parsedOrigin?.origin !== origin || parsedOrigin.port) {
+    throw new Error(`Set ${prefix}_ORIGIN to a bare HTTPS origin on the default port.`);
+  }
+  const deviceId = need(env, `${prefix}_DEVICE_ID`, previewLocationId, 'an AirM-Bridge device ID');
+  const timezone = need(env, `${prefix}_TIMEZONE`, timezoneName, 'an IANA timezone');
+  try {
+    new Intl.DateTimeFormat('en', { timeZone: timezone });
+  } catch {
+    throw new Error(`Set ${prefix}_TIMEZONE to an IANA timezone.`);
+  }
+  return { origin, deviceId, timezone };
 }
 
 export function cloudflareTarget(mode: string | undefined, env: Environment) {
@@ -78,5 +99,6 @@ export function cloudflareTarget(mode: string | undefined, env: Environment) {
     openMeteo: env[`AIRMBRIDGE_OPEN_METEO_${stageKey}`] === 'true' ? 'true' : 'false',
     liveDevice: role === 'device' && env[`AIRMBRIDGE_DEVICE_LIVE_${stageKey}`] === 'true' ? 'true' : 'false',
     hongKongEpdPreview,
+    vistinkLocation: vistinkLocationTarget(stage, role, env),
   };
 }

@@ -6,8 +6,10 @@ import { createDeviceHandler } from './live-device.ts';
 import { createManagementHandler } from './management.ts';
 import { withProviderKv } from './provider-kv.ts';
 import { createD1Store } from './storage/index.ts';
+import { importVistinkLocation } from './vistink-location.ts';
 import type { ProviderKv } from './provider-kv.ts';
 import type { Assignment, D1Database } from './storage/index.ts';
+import type { VistinkLocationEnvironment } from './vistink-location.ts';
 
 type Provider = ReturnType<typeof createOpenMeteoProvider>;
 
@@ -15,7 +17,7 @@ interface RateLimit {
   limit(input: { key: string }): Promise<{ success: boolean }>;
 }
 
-export interface EdgeEnvironment {
+export interface EdgeEnvironment extends VistinkLocationEnvironment {
   MODE: 'web' | 'device';
   ORIGIN: string;
   DB: D1Database;
@@ -119,4 +121,10 @@ export function createEdgeHandler(baseProvider = createOpenMeteoProvider(), epdP
   };
 }
 
-export default { fetch: createEdgeHandler() };
+export default {
+  fetch: createEdgeHandler(),
+  async scheduled(_controller: { readonly cron: string; readonly scheduledTime: number }, env: EdgeEnvironment) {
+    if (env.MODE !== 'web' || !env.DB) return;
+    await importVistinkLocation(env, createD1Store(env.DB)).catch(() => {});
+  },
+};

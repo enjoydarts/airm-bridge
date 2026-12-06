@@ -36,19 +36,14 @@ For a `local-web` or `staging-web` management build, set both `AIRMBRIDGE_HK_EPD
 
 `preview.chinaAqi` includes `station`, `observedAt` in UTC epoch seconds, `aqi`, `validPollutants`, `freshness`, `quality`, `attribution`, and `sourceUrl`. A report may contain `aqi: null` when observations are insufficient under the AQI reporting rule. A missing report leaves the field absent and preserves any available Open-Meteo preview. Production and device builds leave the EPD preview disabled. [Provider, reporting rules, and attribution](PROVIDER.md#hong-kong-epd-observation-preview)
 
-## Share a Vistink location observation
+## Automatically use Vistink’s saved location
 
-Use the location, label, and observation time already collected by your Vistink shortcut. Add a second request to the shortcut so it can submit the observation to both services. Configure each HTTPS destination with its own location sync token.
+Keep using your existing Vistink shortcut to save the location. Once an administrator enables [Vistink polling](DEPLOYMENT.md#enable-vistink-polling), AirM-Bridge reads the saved location every five minutes and applies new observations to the selected device. Saving to Vistink is the only phone action. The time of the observation comes from Vistink, and the administrator supplies the device location’s IANA timezone. A missing or failed read leaves the existing assignment in place.
 
-| Field | Vistink request | AirM-Bridge request |
-| --- | --- | --- |
-| Method and path | `POST /v1/location` | `PUT /api/v1/devices/:id/location-sync` on the management origin |
-| Coordinates | `latitude` and `longitude` rounded to three decimal places | The same numeric coordinates |
-| Label | Optional `label` | Required `label`. Supply a label in the shortcut when sharing observations. |
-| Observation time | `observed_at` with an ISO 8601 offset | The same instant in UTC as `observedAt` |
-| Timezone | No separate field | The observation location's IANA `timezone` |
-| Revision | Managed by Vistink using observation times | `expectedRevision` for the AirM-Bridge device |
+## Submit a location observation directly
+
+For a client that writes directly to AirM-Bridge, send `PUT /api/v1/devices/:id/location-sync` on the management origin with that device’s write-only sync token. The JSON body contains `label`, numeric `latitude` and `longitude`, the location’s IANA `timezone`, a UTC `observedAt` timestamp, and `expectedRevision`.
 
 Read `locationRevision` from `GET /api/v1/devices/:id/preview` using a signed-in management session. A new device starts at revision zero. Keep the AirM-Bridge revision from each successful response for the next observation. If delivery is uncertain, retry the same body with the same observation time and revision. On HTTP 409, review the current assignment before sending an update with a new revision so a shared observation cannot silently replace a manual change.
 
-Vistink reports success with HTTP 204. AirM-Bridge reports success with HTTP 200 and a JSON body such as `{"status":"applied","revision":1}`. Check both responses separately.
+AirM-Bridge reports success with HTTP 200 and a JSON body such as `{"status":"applied","revision":1}`.

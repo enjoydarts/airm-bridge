@@ -30,6 +30,14 @@ The first command starts both built Workers under local workerd with an in-memor
 
 Both live flags default to `false`. `AIRMBRIDGE_OPEN_METEO_STAGING` enables external forecasts and administrator lookup. `AIRMBRIDGE_DEVICE_LIVE_STAGING` also requires the provider flag and enables the device compatibility API. Confirm data terms and attribution before enabling the provider. [Open-Meteo terms](https://open-meteo.com/en/terms) · [Provider behavior](PROVIDER.md)
 
+## Enable Vistink polling
+
+Polling is off by default. Enable it on the management Worker for one stage at a time. Use synthetic locations and separate credentials in staging. The device Worker, site Worker, and time-limited fixture Worker do not receive the polling bindings.
+
+1. Set `AIRMBRIDGE_VISTINK_LOCATION_STAGING=true` for `staging-web`, or `AIRMBRIDGE_VISTINK_LOCATION_PRODUCTION=true` for `production-web`. On the same prefix, set `_ORIGIN` to the bare HTTPS Vistink origin, `_DEVICE_ID` to the selected AirM-Bridge device owned by `ADMIN_OWNER_ID`, and `_TIMEZONE` to the IANA timezone for the saved location. For example, staging uses `AIRMBRIDGE_VISTINK_LOCATION_STAGING_ORIGIN` for the origin.
+2. Set the management Worker secrets `VISTINK_LOCATION_READ_TOKEN` and `VISTINK_LOCATION_SYNC_TOKEN`. For the read bearer, generate 32 random bytes and encode them as 43 base64url characters without padding. For the sync token, use the selected AirM-Bridge device’s write-only token. On the live Vistink Worker, set `VISTINK_LOCATION_READ_TOKEN_SHA256` to the lowercase hexadecimal SHA-256 digest of the printable read bearer without a trailing newline. Vistink’s `GET /v1/location` returns the saved coordinates, nullable label, and UTC observation timestamp. Keep token values out of build variables, configuration files, and logs.
+3. Validate with `npm run cloudflare:check -w apps/api -- --mode <target>`. When deploying the enabled management target, apply the configured five-minute schedule with the Worker. Confirm that only the selected device’s assignment updates after Vistink saves a new observation. To disable polling, remove the stage’s opt-in and apply the management config with the empty trigger list. [Cloudflare cron configuration](https://developers.cloudflare.com/workers/configuration/cron-triggers/)
+
 ## Time-limited fixture staging
 
 Use `staging-fixtures` when a controlled device trial needs the seven synthetic responses over public HTTPS. This mode has its own Worker, `airm-bridge-fixtures-staging`, on `workers.dev` and uses the built-in public fixtures. It has no D1, KV, or upstream provider bindings. It uses a fixed UTC display instant and responses carry `Cache-Control: no-store`.
