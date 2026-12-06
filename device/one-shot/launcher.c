@@ -186,7 +186,7 @@ static bool trial_descriptors_are_safe(void) {
             continue;
         }
         struct stat status;
-        if (fstat(fd, &status) != 0 || S_ISDIR(status.st_mode)) {
+        if (fstat(fd, &status) != 0 || S_ISDIR(status.st_mode) || S_ISSOCK(status.st_mode)) {
             break;
         }
         if (S_ISREG(status.st_mode)) {

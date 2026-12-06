@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import select
 import shutil
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -242,6 +243,32 @@ class OneShotIntegration(unittest.TestCase):
                 finally:
                     os.close(fd)
         self.assertEqual(cache.read_text(), "original")
+
+    def test_inherited_socket_disables_activation(self):
+        for socket_type in (socket.SOCK_STREAM, socket.SOCK_DGRAM):
+            with self.subTest(socket_type=socket_type):
+                reader, inherited = socket.socketpair(socket.AF_UNIX, socket_type)
+                with reader, inherited:
+                    arm()
+                    with overlay():
+                        self.assertLaunch(pass_fds=(inherited.fileno(),))
+                        self.assertEqual(target_mount_count(), 0)
+                    self.assertFalse(MARKER.exists())
+
+    def test_socket_stdout_uses_normal_launch_and_keeps_output(self):
+        reader, redirected = socket.socketpair()
+        with reader, redirected:
+            reader.settimeout(5)
+            arm()
+            with overlay():
+                launched = invoke(stdout=redirected)
+                self.assertEqual(launched.returncode, 0, launched.stderr)
+                self.assertEqual(launched.stderr, "")
+                self.assertEqual(target_mount_count(), 0)
+            redirected.shutdown(socket.SHUT_WR)
+            with reader.makefile("r") as output:
+                self.assertEqual(output.read(), BASELINE)
+        self.assertFalse(MARKER.exists())
 
     def test_inherited_read_only_regular_file_allows_activation(self):
         with REFERENCE.open("rb") as source:
