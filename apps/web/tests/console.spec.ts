@@ -208,6 +208,54 @@ test('GPS denial still allows manual coordinates to be reviewed and saved on a p
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
 });
 
+for (const { scenario, longitude, moved, editBeforeGps } of [
+  {
+    scenario: 'preserves saved coordinates and geographic names at the same GPS position',
+    longitude: 2.123457, moved: false, editBeforeGps: false,
+  },
+  {
+    scenario: 'clears geographic names when GPS changes only longitude',
+    longitude: 2.123458, moved: true, editBeforeGps: false,
+  },
+  {
+    scenario: 'clears geographic names when GPS matches a manually moved draft',
+    longitude: 2.123458, moved: true, editBeforeGps: true,
+  },
+  {
+    scenario: 'restores exact saved coordinates and geographic names when GPS returns to a saved position',
+    longitude: 2.123457, moved: false, editBeforeGps: true,
+  },
+]) {
+  test(scenario, async ({ page, context }) => {
+    const saved = {
+      ...home, latitude: 1.1234567, longitude: 2.1234567,
+      country: 'Japan', nameEn: 'Synthetic district', nameJa: '試験地区',
+    };
+    const { id, ...original } = saved;
+    await context.grantPermissions(['geolocation']);
+    await context.setGeolocation({ latitude: 1.123457, longitude });
+    await page.route('**/api/v1/locations', (route) => route.fulfill({ json: { locations: [saved] } }));
+    await page.route(`**/api/v1/locations/${id}`, (route) => route.fulfill({
+      json: { location: { id, ...route.request().postDataJSON() } },
+    }));
+
+    await page.goto('/locations');
+    await page.getByRole('button', { name: `Edit ${saved.label}` }).click();
+    if (editBeforeGps) await page.getByLabel('Longitude').fill('2.123458');
+    await page.getByRole('button', { name: 'Use my location' }).click();
+    await expect(page.getByText(/Coordinates filled in/u)).toBeVisible();
+    await page.getByRole('button', { name: 'Review location' }).click();
+    await expect(page.getByRole('heading', { name: 'Confirm location' })).toBeVisible();
+    const request = page.waitForRequest((event) =>
+      event.method() === 'PATCH' && new URL(event.url()).pathname === `/api/v1/locations/${id}`);
+    await page.getByRole('button', { name: 'Save location' }).click();
+    expect((await request).postDataJSON()).toEqual(moved ? {
+      ...original, latitude: 1.123457, longitude, country: null, nameEn: null, nameJa: null,
+    } : original);
+    await expect(page.getByText('Location saved.')).toBeVisible();
+  });
+}
+
 test('independent forecasts distinguish stale model estimates from missing AQI values', async ({ page }) => {
   await page.route('**/api/v1/locations', (route) => route.fulfill({ json: { locations: [home] } }));
   await page.route('**/api/v1/devices/test-device/preview', (route) => route.fulfill({ json: {

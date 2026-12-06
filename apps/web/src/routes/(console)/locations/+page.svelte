@@ -22,6 +22,7 @@
   let country = $state<string | null>(null);
   let nameEn = $state<string | null>(null);
   let nameJa = $state<string | null>(null);
+  let metadataCoordinates: Pick<LocationInput, 'latitude' | 'longitude'> | undefined;
   let editing = $state<string | null>(null);
   let deleting = $state<SavedLocation | null>(null);
   let pending = $state.raw<LocationInput | null>(null);
@@ -77,6 +78,7 @@
     country = location?.country ?? null;
     nameEn = location?.nameEn ?? null;
     nameJa = location?.nameJa ?? null;
+    metadataCoordinates = location;
     if (location) nameInput?.focus();
   }
 
@@ -91,10 +93,19 @@
     locating = true;
     navigator.geolocation.getCurrentPosition(({ coords }) => {
       resetReview();
-      latitude = Number(coords.latitude.toFixed(6));
-      longitude = Number(coords.longitude.toFixed(6));
+      const gpsLatitude = Number(coords.latitude.toFixed(6));
+      const gpsLongitude = Number(coords.longitude.toFixed(6));
+      if (metadataCoordinates &&
+          Number(metadataCoordinates.latitude.toFixed(6)) === gpsLatitude &&
+          Number(metadataCoordinates.longitude.toFixed(6)) === gpsLongitude) {
+        ({ latitude, longitude } = metadataCoordinates);
+      } else {
+        latitude = gpsLatitude;
+        longitude = gpsLongitude;
+        country = nameEn = nameJa = null;
+        metadataCoordinates = undefined;
+      }
       if (!timezone) timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-      country = nameEn = nameJa = null;
       gpsStatus = ['Coordinates filled in. Check the location name and time zone before saving.', '座標を入力しました。地名とタイムゾーンを確認してから保存してください。'];
       locating = false;
     }, (error) => {
@@ -133,6 +144,7 @@
     timezone = place.timezone;
     country = place.country;
     nameEn = nameJa = null;
+    metadataCoordinates = place;
     places = null;
     nameInput?.focus();
   }
