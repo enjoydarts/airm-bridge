@@ -1,14 +1,16 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import {
-  chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync,
+  chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync,
   rmSync, statSync, symlinkSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 
 const script = fileURLToPath(new URL('../device/scripts/release/release.sh', import.meta.url));
 const bundleScript = fileURLToPath(new URL('../device/scripts/release/bundle.ts', import.meta.url));
@@ -397,6 +399,93 @@ test('keeps a held lock and refuses symlinked bundle and managed paths', (t) => 
   failure(install(device, release), /Another release operation/);
   failure(run('uninstall', device.root), /Another release operation/);
   assert.equal(existsSync(lock), true);
+  assertState(device, release);
+});
+
+test('recovers a killed staging transaction after all release processes exit', {
+  skip: process.platform !== 'linux' || spawnSync('flock', ['--help']).error !== undefined,
+}, async (t) => {
+  const device = setup(t);
+  const first = bundle(device.workspace, 'first');
+  const second = bundle(device.workspace, 'second');
+  success(install(device, first));
+  const note = join(device.managed, 'operator-notes');
+  writeFileSync(note, 'preserve this file');
+  const tools = join(device.workspace, 'tools');
+  const paused = join(device.workspace, 'ready');
+  mkdirSync(tools);
+  writeFileSync(join(tools, 'cp'), `#!/bin/sh
+case "$2" in
+    */stage/lib/libairm-observe.so)
+        printf 'staging\n' > "$AIRM_RELEASE_TEST_READY"
+        exec /bin/sleep 60 ;;
+esac
+exec /bin/cp "$@"
+`, { mode: 0o700 });
+
+  const shellArgs = shell.endsWith('/busybox') ? ['sh'] : [];
+  const child = spawn(shell, [...shellArgs, script, 'install', device.root, model, firmware,
+    second.directory, second.digest], {
+    detached: true, stdio: 'ignore',
+    env: { ...process.env, AIRM_RELEASE_TEST_READY: paused, PATH: `${tools}:${process.env.PATH}` },
+  });
+  const exited = once(child, 'exit');
+  try {
+    for (let attempt = 0; attempt < 100 && !existsSync(paused); attempt++) await delay(20);
+    assert.equal(existsSync(paused), true, 'installer reached its private staging directory');
+    assertState(device, first);
+    failure(install(device, second), /Another release operation/);
+    failure(run('uninstall', device.root), /Another release operation/);
+    assert.equal(child.kill('SIGKILL'), true);
+    await exited;
+    failure(install(device, second), /Another release operation/);
+  } finally {
+    if (child.pid !== undefined) {
+      try {
+        process.kill(-child.pid, 'SIGKILL');
+      } catch (error) {
+        if (error.code !== 'ESRCH') throw error;
+      }
+    }
+    await exited;
+  }
+  assertState(device, first);
+
+  let retried = install(device, second);
+  for (let attempt = 0; attempt < 10 && /Another release operation/u.test(retried.stderr); attempt++) {
+    await delay(20);
+    retried = install(device, second);
+  }
+  success(retried);
+  assertState(device, second, first.digest);
+  assert.equal(lstatSync(join(device.managed, '.lock'), { throwIfNoEntry: false }), undefined);
+  assert.equal(existsSync(join(device.managed, '.release-transaction')), false);
+  success(run('rollback', device.root, model, firmware));
+  assertState(device, first, second.digest);
+  success(run('uninstall', device.root));
+  assert.equal(readFileSync(note, 'utf8'), 'preserve this file');
+  assert.equal(readFileSync(device.stockFile, 'utf8'), stock);
+  assert.equal(readFileSync(device.ota, 'utf8'), 'stock OTA metadata');
+});
+
+test('preserves an unrecognized transaction directory', {
+  skip: process.platform !== 'linux' || spawnSync('flock', ['--help']).error !== undefined,
+}, (t) => {
+  const device = setup(t);
+  const release = bundle(device.workspace, 'first');
+  success(install(device, release));
+  const unowned = join(device.managed, '.release-transaction');
+  mkdirSync(unowned, { mode: 0o700 });
+  const note = join(unowned, 'notes');
+  writeFileSync(note, 'unowned transaction directory');
+  failure(install(device, release), /Unrecognized release transaction/);
+  assert.equal(readFileSync(note, 'utf8'), 'unowned transaction directory');
+  rmSync(note);
+  const ownerRecord = join(unowned, 'pid');
+  writeFileSync(ownerRecord, 'unowned record');
+  symlinkSync('.release-transaction\n', join(device.managed, '.lock'));
+  failure(install(device, release), /Another release operation/);
+  assert.equal(readFileSync(ownerRecord, 'utf8'), 'unowned record');
   assertState(device, release);
 });
 

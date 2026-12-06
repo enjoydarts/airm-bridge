@@ -6,6 +6,10 @@ The release lifecycle stages artifacts under the managed directory in a supplied
 
 The repository's source and synthetic fixtures are provided under the MIT license. Device trials are scoped to an owner's approved Qingping Air Monitor 2 (CGS2), firmware `4.5.6_0175`, and a verified stock application digest. AirM-Bridge is an unofficial project. Model forecasts and air quality estimates are for general information. Use official alerts for safety decisions. [AirM-Bridge license](../LICENSE) · [Forecast provider terms and attribution](PROVIDER.md#service-use-and-data-attribution)
 
+## Recover an interrupted operation
+
+On Linux with `flock` and procfs, the installer locks the managed directory and reserves the lock path used by older versions. If installation is interrupted, retry the command after its processes exit. The installer can discard its recognized staging directory and validate the published release selector before proceeding. An unrecognized or legacy lock requires inspection. The portable directory lock is used on hosts without the Linux facilities. [Linux flock](https://man7.org/linux/man-pages/man2/flock.2.html)
+
 ## Prepare and verify a signed bundle
 
 Build the [device-scoped observer](DEVICE_LAB.md#device-scoped-observation-build) with the privately approved stock application SHA-256. Audit the resulting `build-output/device-observer/libairm-device-observe.so` in the ARM64 toolchain, and copy it to a private input directory as `libairm-observe.so`. The directory can also contain an audited `airm-bridge-agent` when available. Record the project revision, toolchain image, Qt source archive digest, and ABI and SHA-256 results for the staged artifacts. Keep the matching stock digest, binaries, and manifest private.

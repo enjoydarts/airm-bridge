@@ -163,12 +163,96 @@ verify_release() {
     fi
 }
 
-no_entries_except() {
-    for entry in "$1"/* "$1"/.[!.]* "$1"/..?*; do
-        if exists "$entry" && [ "$entry" != "$2" ] && [ "$entry" != "${3:-}" ]; then
+no_entries_except() (
+    scan_dir=$1
+    shift
+    for scan_entry in "$scan_dir"/* "$scan_dir"/.[!.]* "$scan_dir"/..?*; do
+        if exists "$scan_entry"; then
+            for allowed_path do
+                [ "$scan_entry" = "$allowed_path" ] && continue 2
+            done
             return 1
         fi
     done
+    return 0
+)
+
+transaction_guard() {
+    # The sentinel preserves trailing newlines in an unrecognized link target.
+    [ -L "$lock_guard" ] &&
+        marker=$(readlink -n "$lock_guard" && printf '.') &&
+        [ "$marker" = "$transaction_name." ]
+}
+
+recognized_layout() {
+    private_file "$layout" 600 && [ "$(cat "$layout")" = 'airm-bridge-layout-v1' ]
+}
+
+known_scratch_dir() {
+    ! exists "$1" || { private_dir "$1" && no_entries_except "$@"; }
+}
+
+discard_interrupted_transaction() {
+    known_scratch_dir "$lock" "$stage" "$lock/state" "$lock/layout" "$lock/pid" &&
+        known_scratch_dir "$stage" "$stage/manifest" "$stage/lib" "$stage/bin" &&
+        known_scratch_dir "$stage/lib" "$stage/lib/libairm-observe.so" &&
+        known_scratch_dir "$stage/bin" "$stage/bin/airm-bridge-agent" ||
+        fail 'Unrecognized release transaction'
+    for scratch_file in "$lock/state" "$lock/layout" "$lock/pid" "$stage/manifest" \
+        "$stage/lib/libairm-observe.so" "$stage/bin/airm-bridge-agent"; do
+        ! exists "$scratch_file" || plain_file "$scratch_file" || fail 'Unrecognized release transaction'
+    done
+    rm -f "$lock/state" "$lock/layout" "$lock/pid" "$stage/manifest" \
+        "$stage/lib/libairm-observe.so" "$stage/bin/airm-bridge-agent" ||
+        fail 'Unable to discard interrupted release files'
+    for scratch_dir in "$stage/lib" "$stage/bin" "$stage" "$lock"; do
+        ! exists "$scratch_dir" || rmdir "$scratch_dir" || fail 'Unable to remove interrupted release directory'
+    done
+}
+
+locked_directory_is_current() {
+    opened=$(stat -Lc '%d:%i' /proc/self/fd/9) &&
+        current_path=$(stat -c '%d:%i' "$managed_path") &&
+        [ "$opened" = "$current_path" ] &&
+        private_dir "$managed_path"
+}
+
+set_managed_paths() {
+    releases=$managed/releases
+    layout=$managed/.layout
+    state=$managed/state
+    lock_guard=$managed/.lock
+    lock=$lock_guard
+    stage=$lock/stage
+}
+
+claim_kernel_lock() {
+    # Holding this descriptor keeps the lock until the installer and its children exit.
+    exec 9< "$managed_path"
+    flock -n 9 || fail 'Another release operation holds the managed directory lock'
+    locked_directory_is_current || fail 'Managed directory changed during lock acquisition'
+
+    # Keep writes and cleanup on the locked inode even if its visible path is moved.
+    managed=/proc/self/fd/9
+    set_managed_paths
+    lock=$managed/$transaction_name
+    stage=$lock/stage
+    if exists "$lock_guard"; then
+        transaction_guard || fail 'Another release operation holds the managed directory lock'
+        if exists "$layout"; then
+            recognized_layout || fail 'Unrecognized managed directory'
+        else
+            no_entries_except "$managed" "$lock" "$lock_guard" || fail 'Unrecognized managed directory'
+        fi
+        discard_interrupted_transaction
+    else
+        ! exists "$lock" || fail 'Unrecognized release transaction'
+        # Reserve the name that older installers use for their directory lock.
+        ln -sT "$transaction_name" "$lock_guard" 2>/dev/null ||
+            fail 'Another release operation holds the managed directory lock'
+    fi
+    locked_directory_is_current || fail 'Managed directory changed during lock acquisition'
+    kernel_lock=yes
 }
 
 cleanup() {
@@ -176,30 +260,34 @@ cleanup() {
     rm -f "$lock/state" "$lock/layout" "$lock/pid"
     if [ "$created_layout" = yes ] && ! exists "$state"; then
         rmdir "$releases" 2>/dev/null || :
-        if no_entries_except "$managed" "$lock" "$layout"; then
+        if no_entries_except "$managed" "$lock" "$lock_guard" "$layout"; then
             rm -f "$layout"
             prune_managed=$created_managed
         fi
     fi
-    rmdir "$lock" 2>/dev/null || :
-    if [ "$prune_managed" = yes ]; then
-        rmdir "$managed" 2>/dev/null || :
+    if rmdir "$lock" 2>/dev/null && [ "$kernel_lock" = yes ] && transaction_guard; then
+        rm -f "$lock_guard"
+    fi
+    if [ "$prune_managed" = yes ] && { [ "$kernel_lock" = no ] || locked_directory_is_current; }; then
+        rmdir "$managed_path" 2>/dev/null || :
     fi
 }
 
 lock_managed() {
     private_dir "$managed" || fail 'Invalid managed directory'
+    if [ -d /proc/self/fd ] && command -v flock >/dev/null 2>&1; then
+        claim_kernel_lock
+    fi
     mkdir "$lock" 2>/dev/null || fail 'Another release operation holds the managed directory lock'
     trap cleanup 0
     trap 'exit 1' HUP INT TERM
     printf '%s\n' "$$" > "$lock/pid" || fail 'Unable to record release lock owner'
 
     if exists "$layout"; then
-        private_file "$layout" 600 && [ "$(cat "$layout")" = 'airm-bridge-layout-v1' ] \
-            || fail 'Unrecognized managed directory'
+        recognized_layout || fail 'Unrecognized managed directory'
         return
     fi
-    no_entries_except "$managed" "$lock" || fail 'Unrecognized managed directory'
+    no_entries_except "$managed" "$lock" "$lock_guard" || fail 'Unrecognized managed directory'
     if [ "$action" = install ]; then
         printf 'airm-bridge-layout-v1\n' > "$lock/layout" \
             && mv "$lock/layout" "$layout" || fail 'Unable to initialize managed directory'
@@ -320,7 +408,7 @@ uninstall_release() {
         prune_releases '' '' || fail 'Unable to remove a release'
         rmdir "$releases" 2>/dev/null || :
     fi
-    if no_entries_except "$managed" "$lock" "$layout"; then
+    if no_entries_except "$managed" "$lock" "$lock_guard" "$layout"; then
         rm -f "$layout" || fail 'Unable to remove release layout marker'
         prune_managed=yes
     fi
@@ -342,14 +430,13 @@ root=${root%/}
 owner=$(id -u) || fail 'Unable to identify release operator'
 userdata=$root/userdata
 custom=$userdata/custom
-managed=$custom/airm-bridge
-releases=$managed/releases
-layout=$managed/.layout
-state=$managed/state
+managed_path=$custom/airm-bridge
+managed=$managed_path
 stock=$root/oem/bin/QingSnow2App
 firmware_path=$root/oem/etc/os-release
-lock=$managed/.lock
-stage=$lock/stage
+transaction_name=.release-transaction
+set_managed_paths
+kernel_lock=no
 created_managed=no
 created_layout=no
 prune_managed=no
