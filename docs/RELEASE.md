@@ -52,4 +52,20 @@ sh device/scripts/release/release.sh uninstall "$fixture_root"
 
 Device release gates include ABI and loader audits, the approved CGS2 runtime and UI checks, stock startup after rollback, and regressions for OTA, login, MQTT, clock synchronization and indoor sensors. The fake-root tests and the [synthetic startup harness](../device/one-shot/README.md) verify staging and overlay behavior locally. Physical installation and OTA verification remain open.
 
-Before distributing a device binary or container, publish build provenance and checksums that exclude private device information and verify the release signature through an independent channel. Check the applicable library notices, corresponding source, and replacement requirements. The observer links dynamically to Qt Core, Qt Network, and the target's C and C++ runtimes. The fixture integration image also contains Qt 5.14.2 libraries and OpenSSL 1.1 libraries. Check the packaged versions and notices when preparing a container release. [AirM-Bridge license](../LICENSE) · [Qt 5.14.2 LGPLv3 text](https://github.com/qt/qtbase/blob/v5.14.2/LICENSE.LGPL3) · [Qt open-source obligations](https://www.qt.io/development/open-source-lgpl-obligations) · [GCC runtime exception](https://gcc.gnu.org/onlinedocs/libstdc%2B%2B/manual/license.html) · [OpenSSL licensing](https://openssl-library.org/source/license/)
+## Prepare a source archive
+
+Use a reviewed public commit. The archive includes tracked files and the MIT license. Record the full commit ID and the archive SHA-256 with the release. Run the lifecycle tests from an extracted copy on Linux with `flock` to exercise the interruption and lock tests.
+
+```sh
+revision=$(git rev-parse HEAD)
+name=airm-bridge-$(git rev-parse --short=12 "$revision")
+git archive --format=tar --prefix="$name/" --output="$name.tar" "$revision"
+gzip -n "$name.tar"
+sha256sum "$name.tar.gz"
+```
+
+## Prepare redistribution notices
+
+The signed device bundle uses a fixed file list. Place distribution notices and any corresponding source materials alongside the bundle. Publish checksums and build provenance that exclude private device information. Confirm the trusted signing key independently of the distribution.
+
+The observer loads Qt Core, Qt Network, and the target's C and C++ runtimes as shared libraries. Review the license texts, notices, corresponding source, and library replacement requirements for the planned distribution. Check replacement in the supported runtime with an ABI-compatible build of the library. The fixture integration image ships Qt 5.14.2 and OpenSSL 1.1 libraries. A container distribution needs its own inventory of packages and corresponding source. [AirM-Bridge license](../LICENSE) · [Qt 5.14.2 LGPLv3 text](https://github.com/qt/qtbase/blob/v5.14.2/LICENSE.LGPL3) · [Qt open-source obligations](https://www.qt.io/development/open-source-lgpl-obligations) · [GCC runtime exception](https://gcc.gnu.org/onlinedocs/libstdc%2B%2B/manual/license.html) · [OpenSSL licensing](https://openssl-library.org/source/license/)
