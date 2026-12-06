@@ -150,7 +150,8 @@ export function createHongKongEpdProvider(options: { fetch?: typeof fetch; now?:
           method: 'GET',
           headers: { Accept: 'application/xml, text/xml' },
           credentials: 'omit',
-          redirect: 'error',
+          // The Worker supports manual redirects, which the status check rejects.
+          redirect: 'manual',
           signal: AbortSignal.timeout(5000),
         });
         delay = retryDelay(response, now());

@@ -17,7 +17,7 @@ test('uses the requested station and observation time, and applies the gas refer
     assert.equal(String(url), 'https://www.aqhi.gov.hk/epd/ddata/html/out/24pc_Eng.xml');
     assert.equal(init.method, 'GET');
     assert.equal(init.credentials, 'omit');
-    assert.equal(init.redirect, 'error');
+    assert.equal(init.redirect, 'manual');
     assert.deepEqual([...new Headers(init.headers)], [['accept', 'application/xml, text/xml']]);
     return xmlResponse(feed(row('Test station'), row('Other station', at, { 'PM2.5': 500 }),
       row('Test station', 'Sun, 06 Dec 2026 11:00:00 +0800', { 'PM2.5': 500 })));
@@ -91,6 +91,19 @@ test('rejects oversized or malformed XML and duplicate station timestamps', asyn
     const provider = createHongKongEpdProvider({ now: () => now, fetch: async () => xmlResponse(data) });
     await assert.rejects(provider.getLatestReport('Test station'), /EPD observations unavailable/u);
   }
+});
+
+test('rejects a redirect even when its body is a valid station report', async () => {
+  const requests = [];
+  const provider = createHongKongEpdProvider({ now: () => now, fetch: async (url, init) => {
+    requests.push([String(url), init.redirect]);
+    return new Response(feed(row('Test station')), {
+      status: 302,
+      headers: { 'Content-Type': 'text/xml', Location: 'https://example.invalid/redirect' },
+    });
+  } });
+  await assert.rejects(provider.getLatestReport('Test station'), /EPD observations unavailable/u);
+  assert.deepEqual(requests, [['https://www.aqhi.gov.hk/epd/ddata/html/out/24pc_Eng.xml', 'manual']]);
 });
 
 test('never selects a future observation or an invalid calendar date', async () => {
