@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { createDeviceHandler } from '../apps/api/live-device.ts';
 import { fixtureSet } from '../packages/contracts/index.ts';
+import { createOpenMeteoProvider } from '../packages/providers/index.ts';
 
 const token = 'ab'.repeat(32);
 const baseUrl = 'https://device.example';
@@ -194,6 +195,60 @@ test('live successes preserve the known forecast shapes and US AQI on all four f
     locate, searchCity, ...results,
     weatherNow: { ...currentFixture, data: { ...currentFixture.data, city_id: 'location_a' } },
   }));
+});
+
+test('live weather routes preserve all 24 hours and 15 local dates from the provider', async () => {
+  const hourSeconds = 3600;
+  const daySeconds = 24 * hourSeconds;
+  const upstreamStart = Date.parse('2026-11-30T00:00:00Z') / 1000;
+  const time = Array.from({ length: 17 * 24 }, (_, hour) => upstreamStart + hour * hourSeconds);
+  const liveProvider = createOpenMeteoProvider({
+    now: () => Date.parse('2026-12-01T20:14:00Z'),
+    fetch: async () => Response.json({
+      hourly: {
+        time,
+        temperature_2m: time.map((_, hour) => hour / 8),
+        relative_humidity_2m: time.map(() => 50),
+        weather_code: time.map(() => 3),
+        is_day: time.map(() => 1),
+        uv_index: time.map(() => 0),
+      },
+    }),
+  });
+  const handler = createDeviceHandler({
+    store: { ...store, getLocation: async () => ({ ...localLocation, timezone: 'Asia/Tokyo' }) },
+    provider: liveProvider,
+  });
+  const query = '?city_id=location_a&metric=weather';
+
+  // Tokyo is nine hours ahead of UTC. Derive wire expectations from the UTC
+  // start of each window to check both boundaries and every row in between.
+  const toTokyoDatetime = (seconds) => new Date((seconds + 9 * hourSeconds) * 1000)
+    .toISOString().slice(0, 16).replace('T', ' ');
+  const firstHour = Date.parse('2026-12-01T20:00:00Z') / 1000;
+  const firstDay = Date.parse('2026-12-01T15:00:00Z') / 1000;
+
+  const hourly = await responseBody(await handler(request(`/daily/hourlyForecasts${query}`)));
+  const daily = await responseBody(await handler(request(`/daily/dailyForecasts${query}`)));
+  assert.equal(hourly.code, 0);
+  assert.equal(daily.code, 0);
+  assert.deepEqual(
+    hourly.data.map((row) => [row.datetime, row.timestamp, row.temperature]),
+    Array.from({ length: 24 }, (_, hour) => {
+      const timestamp = firstHour + hour * hourSeconds;
+      const datetime = toTokyoDatetime(timestamp);
+      return [datetime, timestamp, { datetime, timestamp, value: (44 + hour) / 8 }];
+    }),
+  );
+  assert.deepEqual(
+    daily.data.map((row) => [row.date, row.timestamp, row.temperature]),
+    Array.from({ length: 15 }, (_, day) => {
+      const timestamp = firstDay + day * daySeconds;
+      const date = toTokyoDatetime(timestamp).slice(0, 10);
+      const min = (39 + day * 24) / 8;
+      return [date, timestamp, { date, timestamp, min, max: min + 23 / 8, avg: min + 23 / 16 }];
+    }),
+  );
 });
 
 test('known routes reject unsupported metrics, duplicate keys, extra keys, and bad encodings', async () => {
