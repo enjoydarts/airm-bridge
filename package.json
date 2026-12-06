@@ -6,7 +6,7 @@
   "engines": {"node": "^24.0.0 || ^26.0.0"},
   "scripts": {
     "build": "esbuild apps/api/worker.ts --bundle --platform=neutral --format=esm --external:node:crypto --outfile=dist/worker.mjs",
-    "build:edge": "esbuild apps/api/edge-worker.ts --bundle --platform=neutral --format=esm --external:node:crypto --outfile=dist/edge-worker.mjs",
+    "build:edge": "esbuild apps/api/edge-worker.ts --bundle --platform=neutral --main-fields=module,main --format=esm --external:node:crypto --outfile=dist/edge-worker.mjs",
     "dev": "npm run build && node apps/api/local.mjs",
     "test": "npm run build && node --test --test-timeout=15000 tests/*.test.mjs",
     "test:web-worker": "npm run build:edge && npm run build -w apps/web && node --test --test-timeout=15000 tests/integration/web-worker.mjs",

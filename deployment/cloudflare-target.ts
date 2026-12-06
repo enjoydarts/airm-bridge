@@ -6,6 +6,8 @@ const d1Pattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u;
 const kvPattern = /^[0-9a-f]{32}$/u;
 const ratePattern = /^[1-9][0-9]{0,14}$/u;
 const workersOrigin = /^https:\/\/[a-z0-9-]+\.[a-z0-9-]+\.workers\.dev$/u;
+const previewLocationId = /^[A-Za-z0-9_-]{1,128}$/u;
+const previewStation = /^[^\p{Cc}\uFFFD]{1,128}$/u;
 
 function need(env: Environment, name: string, format: RegExp, expected = 'a valid value') {
   const value = env[name];
@@ -55,6 +57,12 @@ export function cloudflareTarget(mode: string | undefined, env: Environment) {
 
   const domains = stage === 'production' && env.AIRMBRIDGE_ATTACH_DOMAINS === 'true'
     ? [productionHost] : [];
+  const epdLocationKey = 'AIRMBRIDGE_HK_EPD_PREVIEW_LOCATION_ID';
+  const epdStationKey = 'AIRMBRIDGE_HK_EPD_PREVIEW_STATION';
+  const hongKongEpdPreview = role === 'web' && stage !== 'production' &&
+    (env[epdLocationKey] !== undefined || env[epdStationKey] !== undefined)
+    ? { locationId: need(env, epdLocationKey, previewLocationId), station: need(env, epdStationKey, previewStation) }
+    : null;
   return {
     stage,
     role,
@@ -69,5 +77,6 @@ export function cloudflareTarget(mode: string | undefined, env: Environment) {
     rateNamespace: String(Number(namespace) + (role === 'device' ? 1 : 0)),
     openMeteo: env[`AIRMBRIDGE_OPEN_METEO_${stageKey}`] === 'true' ? 'true' : 'false',
     liveDevice: role === 'device' && env[`AIRMBRIDGE_DEVICE_LIVE_${stageKey}`] === 'true' ? 'true' : 'false',
+    hongKongEpdPreview,
   };
 }

@@ -60,3 +60,18 @@ test('production domains and live device forecasts require separate explicit fla
     ...staging, ...production, AIRMBRIDGE_PRODUCTION_D1_ID: staging.AIRMBRIDGE_STAGING_D1_ID,
   }), /separate D1/);
 });
+
+test('EPD preview binds both station and location only on local or staging management Workers', () => {
+  const pairing = {
+    AIRMBRIDGE_HK_EPD_PREVIEW_LOCATION_ID: 'location-example',
+    AIRMBRIDGE_HK_EPD_PREVIEW_STATION: 'Central/Western',
+  };
+  const expected = { locationId: 'location-example', station: 'Central/Western' };
+  assert.deepEqual(cloudflareTarget('staging-web', { ...staging, ...pairing }).hongKongEpdPreview, expected);
+  assert.deepEqual(cloudflareTarget('local-web', pairing).hongKongEpdPreview, expected);
+  assert.equal(cloudflareTarget('staging-device', { ...staging, ...pairing }).hongKongEpdPreview, null);
+  assert.equal(cloudflareTarget('production-web', { ...production, ...pairing }).hongKongEpdPreview, null);
+  assert.throws(() => cloudflareTarget('local-web', {
+    AIRMBRIDGE_HK_EPD_PREVIEW_STATION: pairing.AIRMBRIDGE_HK_EPD_PREVIEW_STATION,
+  }), /AIRMBRIDGE_HK_EPD_PREVIEW_LOCATION_ID/u);
+});

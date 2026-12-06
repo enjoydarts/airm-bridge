@@ -55,6 +55,10 @@ export default defineConfig(({ mode, isPreview }) => {
           ADMIN_LOGIN_SHA256: bindings.secret(),
           ADMIN_SESSION_KEY_HEX: bindings.secret(),
         } : {}),
+        ...(target.hongKongEpdPreview ? {
+          HK_EPD_PREVIEW_LOCATION_ID: bindings.text(target.hongKongEpdPreview.locationId),
+          HK_EPD_PREVIEW_STATION: bindings.text(target.hongKongEpdPreview.station),
+        } : {}),
       },
     },
   };

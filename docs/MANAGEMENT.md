@@ -28,7 +28,13 @@ The sync endpoint accepts a label, latitude, longitude, IANA timezone, observed 
 
 The Edge Worker serves one configured HTTPS origin. Mode `web` accepts the management API and sets a host-only Secure, HttpOnly, SameSite cookie for the configured owner after login. Mode `device` serves the device compatibility API with its separate bearer credentials. Both modes use D1 and a rate-limit binding. Optional KV stores provider forecast data under hashed cache keys.
 
-The device compatibility path remains disabled until `DEVICE_LIVE_ENABLED` and `OPEN_METEO_ENABLED` are both explicitly true. Live responses represent unknown present conditions, China AQI, and road restrictions as unavailable. Test how the approved device renders these fields before enabling the live device API. Browser preview and forward geocoding require `OPEN_METEO_ENABLED` only.
+The device compatibility path remains disabled until `DEVICE_LIVE_ENABLED` and `OPEN_METEO_ENABLED` are both explicitly true. Live responses represent unknown present conditions, China AQI, and road restrictions as unavailable. Test how the approved device renders these fields before enabling the live device API. Open-Meteo previews and forward geocoding require `OPEN_METEO_ENABLED`.
+
+## Hong Kong EPD observation preview
+
+For a `local-web` or `staging-web` management build, set both `AIRMBRIDGE_HK_EPD_PREVIEW_LOCATION_ID` to the ID of an owned saved location and `AIRMBRIDGE_HK_EPD_PREVIEW_STATION` to the exact English station name in the EPD feed. Manually assign that saved location to the device. After moving the saved location, verify that the station still represents it and update the pairing as needed. Signed-in requests to `GET /api/v1/devices/:id/preview` can then receive an hourly station observation in `preview.chinaAqi`. This setting is independent of `OPEN_METEO_ENABLED`. [EPD monitoring data](https://data.gov.hk/en-data/dataset/hk-epd-airteam-past24hr-pc-of-individual-air-quality-monitoring-stations)
+
+`preview.chinaAqi` includes `station`, `observedAt` in UTC epoch seconds, `aqi`, `validPollutants`, `freshness`, `quality`, `attribution`, and `sourceUrl`. A report may contain `aqi: null` when observations are insufficient under the AQI reporting rule. A missing report leaves the field absent and preserves any available Open-Meteo preview. Production and device builds leave the EPD preview disabled. [Provider, reporting rules, and attribution](PROVIDER.md#hong-kong-epd-observation-preview)
 
 ## Share a Vistink location observation
 

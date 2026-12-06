@@ -159,3 +159,47 @@ test('marks a synced revision only after its authenticated location response', a
   assert.equal((await get('/daily/locate')).status, 200);
   assert.equal((await preview()).assignment.lastServedRevision, 2);
 });
+
+test('adds an explicitly assigned EPD station only to the owned management preview', async () => {
+  const calls = [];
+  const chinaAqi = {
+    station: 'Central/Western', aqi: 101, validPollutants: 5, observedAt: reading.timestamp, quality: 'provisional',
+    freshness: 'fresh', sourceUrl: 'https://data.gov.hk/', attribution: 'Example source with attribution',
+  };
+  const epdHandler = createEdgeHandler(provider, {
+    async getLatestReport(station) { calls.push(station); return chinaAqi; },
+  });
+  const form = { origin: webOrigin, 'content-type': 'application/json' };
+  const login = await epdHandler(request(webOrigin, '/api/v1/session', 'POST', { token }, form), web);
+  const headers = { ...form, cookie: login.headers.get('set-cookie').split(';', 1)[0] };
+  const registration = await epdHandler(request(webOrigin, '/api/v1/devices', 'POST', { label: 'Preview test' }, headers), web);
+  const { device: record, token: deviceToken } = await registration.json();
+  const created = await epdHandler(request(webOrigin, '/api/v1/locations', 'POST', {
+    label: 'Mapped test place', latitude: 22, longitude: 114, timezone: 'Asia/Hong_Kong',
+  }, headers), web);
+  const { location } = await created.json();
+  const devicePath = '/api/v1/devices/' + record.id;
+  const assigned = await epdHandler(request(webOrigin, devicePath + '/location', 'PUT', {
+    locationId: location.id, expectedRevision: 0,
+  }, headers), web);
+  assert.equal(assigned.status, 200);
+
+  const preview = (configuration, auth = headers) => epdHandler(
+    request(webOrigin, devicePath + '/preview', 'GET', undefined, auth), { ...web, ...configuration },
+  );
+  const settings = { HK_EPD_PREVIEW_STATION: chinaAqi.station, HK_EPD_PREVIEW_LOCATION_ID: location.id };
+  assert.equal((await preview(settings, {})).status, 401);
+  assert.equal((await (await preview({ ...settings, HK_EPD_PREVIEW_LOCATION_ID: 'another-location' })).json()).preview.chinaAqi, undefined);
+  assert.equal(calls.length, 0);
+  const result = await (await preview(settings)).json();
+  assert.deepEqual(result.preview.chinaAqi, chinaAqi);
+  assert.equal(result.preview.airQuality.data.current.value, 21);
+  assert.deepEqual((await (await preview({ ...settings, OPEN_METEO_ENABLED: 'false' })).json()).preview, { chinaAqi });
+  assert.deepEqual(calls, ['Central/Western', 'Central/Western']);
+
+  const current = await epdHandler(request(deviceOrigin, '/daily/weatherNow?city_id=' + location.id, 'GET', undefined, {
+    Authorization: 'Bearer ' + deviceToken,
+  }), { ...device, ...settings });
+  assert.equal((await current.json()).data.weather.aqi, null);
+  assert.deepEqual(calls, ['Central/Western', 'Central/Western']);
+});

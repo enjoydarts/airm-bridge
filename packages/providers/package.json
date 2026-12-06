@@ -3,6 +3,12 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "exports": "./index.ts",
-  "dependencies": {"@airm-bridge/contracts": "0.1.0"}
+  "exports": {
+    ".": "./index.ts",
+    "./hong-kong-epd": "./hong-kong-epd.ts"
+  },
+  "dependencies": {
+    "@airm-bridge/contracts": "0.1.0",
+    "@xmldom/xmldom": "0.9.12"
+  }
 }

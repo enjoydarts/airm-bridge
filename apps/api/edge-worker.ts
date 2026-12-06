@@ -1,12 +1,13 @@
 import { createHash } from 'node:crypto';
 import { createOpenMeteoProvider } from '@airm-bridge/providers';
+import { createHongKongEpdProvider } from '@airm-bridge/providers/hong-kong-epd';
 import { createAdminSession } from './admin-session.ts';
 import { createDeviceHandler } from './live-device.ts';
 import { createManagementHandler } from './management.ts';
 import { withProviderKv } from './provider-kv.ts';
 import { createD1Store } from './storage/index.ts';
 import type { ProviderKv } from './provider-kv.ts';
-import type { D1Database } from './storage/index.ts';
+import type { Assignment, D1Database } from './storage/index.ts';
 
 type Provider = ReturnType<typeof createOpenMeteoProvider>;
 
@@ -25,6 +26,8 @@ export interface EdgeEnvironment {
   ADMIN_SESSION_KEY_HEX?: string;
   OPEN_METEO_ENABLED?: 'true' | 'false';
   DEVICE_LIVE_ENABLED?: 'true' | 'false';
+  HK_EPD_PREVIEW_LOCATION_ID?: string;
+  HK_EPD_PREVIEW_STATION?: string;
 }
 
 function safeError(status: number, error: string) {
@@ -40,7 +43,7 @@ function clientAddress(request: Request) {
   return /^[0-9a-f:.]{2,45}$/iu.test(address) ? address : 'unavailable';
 }
 
-export function createEdgeHandler(baseProvider = createOpenMeteoProvider()) {
+export function createEdgeHandler(baseProvider = createOpenMeteoProvider(), epdProvider = createHongKongEpdProvider()) {
   return async function fetch(request: Request, env: EdgeEnvironment): Promise<Response> {
     const url = new URL(request.url);
     if (url.protocol !== 'https:' || url.origin !== env.ORIGIN) return safeError(404, 'not_found');
@@ -89,16 +92,24 @@ export function createEdgeHandler(baseProvider = createOpenMeteoProvider()) {
       if (url.pathname === '/api/v1/session') {
         return request.method === 'DELETE' ? session.logout(request) : await session.login(request);
       }
+      const epdStation = env.HK_EPD_PREVIEW_STATION;
+      const epdLocationId = env.HK_EPD_PREVIEW_LOCATION_ID;
       return await createManagementHandler({
         store,
         sessionOwner: session.sessionOwner,
-        ...(weatherEnabled ? {
-          preview: async (location: Parameters<Provider['getWeather']>[0]) => {
-            const [weather, airQuality] = await Promise.all([
-              provider.getWeather(location), provider.getAirQuality(location),
+        ...(weatherEnabled || (epdStation && epdLocationId) ? {
+          preview: async (location: Assignment['location']) => {
+            const [standard, chinaAqi] = await Promise.all([
+              weatherEnabled ? Promise.all([provider.getWeather(location), provider.getAirQuality(location)]) : null,
+              epdStation && epdLocationId === location.id
+                ? epdProvider.getLatestReport(epdStation).catch(() => null) : null,
             ]);
-            return { weather, airQuality };
+            if (standard === null) return chinaAqi === null ? null : { chinaAqi };
+            const [weather, airQuality] = standard;
+            return { weather, airQuality, ...(chinaAqi === null ? {} : { chinaAqi }) };
           },
+        } : {}),
+        ...(weatherEnabled ? {
           searchPlaces: async (name: string) => (await provider.searchPlaces(name)).data,
         } : {}),
       })(request);

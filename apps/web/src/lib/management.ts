@@ -48,6 +48,16 @@ type Forecast<T> = {
   fetchedAt?: number | null;
 };
 type Reading = { timestamp?: number | null };
+type ChinaAqiObservation = {
+  station: string;
+  observedAt: number;
+  aqi: number | null;
+  validPollutants: number;
+  freshness: 'fresh' | 'stale';
+  quality: 'provisional';
+  attribution: string;
+  sourceUrl: string;
+};
 
 export type DevicePreview = {
   device: Device;
@@ -56,6 +66,7 @@ export type DevicePreview = {
   preview: {
     weather?: Forecast<Reading & { temperature?: number | null; skycon?: string | null }> | null;
     airQuality?: Forecast<Reading & { value?: number | null }> | null;
+    chinaAqi?: ChinaAqiObservation;
   } | null;
   previewError?: 'provider_unavailable';
 };

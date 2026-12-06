@@ -14,6 +14,7 @@
 
   let weather = $derived(details.preview?.weather);
   let air = $derived(details.preview?.airQuality);
+  let chinaAqi = $derived(details.preview?.chinaAqi);
   let temperature = $derived(formatNumber(weather?.data?.current?.temperature, language()));
   let airValue = $derived(formatNumber(air?.data?.current?.value, language()));
   let sky = $derived(skyLabels[weather?.data?.current?.skycon ?? '']);
@@ -59,6 +60,27 @@
       </p>
       {@render timing(air?.data?.current?.timestamp, air?.fetchedAt)}
     </section>
+    {#if chinaAqi}
+      {@const value = formatNumber(chinaAqi.aqi, language())}
+      {@const observedAt = formatTime(chinaAqi.observedAt, language(), 'Asia/Hong_Kong')}
+      <section class="metric compact-stack" aria-label={t('China AQI preview', '中国式 AQI プレビュー')}>
+        <div class="section-head">
+          <p class="metric-label">{t('China AQI', '中国式 AQI')}</p>
+          <span class="status-label">{t('Provisional', '暫定値')}</span>
+          {#if chinaAqi.freshness === 'stale'}<span class="status-label warning">{t('Stale', '古いデータ')}</span>{/if}
+        </div>
+        <p class="reading">
+          {#if value !== null}<span class="numeric">{value}</span>
+          {:else}<span class="missing">{t('Unavailable', '欠測')}</span>{/if}
+        </p>
+        <p class="hint">{t('Station', '観測局')} {chinaAqi.station}</p>
+        {#if observedAt}<p class="hint">{t('Observed', '観測時刻')} <span class="numeric">{observedAt}</span></p>{/if}
+        <p class="hint">
+          {t('AirM-Bridge calculation using data from', 'AirM-Bridge の算出に使用したデータの出典')}
+          <a href={chinaAqi.sourceUrl}>{chinaAqi.attribution}</a>
+        </p>
+      </section>
+    {/if}
   </div>
 {:else}
   <p class="notice">{t('Assign a saved location to see model forecasts.', '保存地点を割り当てるとモデル予報を確認できます。')}</p>
