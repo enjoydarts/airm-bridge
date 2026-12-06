@@ -208,7 +208,7 @@ test('GPS denial still allows manual coordinates to be reviewed and saved on a p
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
 });
 
-for (const { scenario, longitude, moved, editBeforeGps } of [
+for (const { scenario, longitude, moved, editBeforeGps, gpsBeforeReturn, manualOnly } of [
   {
     scenario: 'preserves saved coordinates and geographic names at the same GPS position',
     longitude: 2.123457, moved: false, editBeforeGps: false,
@@ -224,6 +224,14 @@ for (const { scenario, longitude, moved, editBeforeGps } of [
   {
     scenario: 'restores exact saved coordinates and geographic names when GPS returns to a saved position',
     longitude: 2.123457, moved: false, editBeforeGps: true,
+  },
+  {
+    scenario: 'restores exact saved coordinates and geographic names after two GPS fixes',
+    longitude: 2.123457, moved: false, gpsBeforeReturn: 2.123458,
+  },
+  {
+    scenario: 'clears geographic names when new coordinates are entered manually',
+    longitude: 2.123458, moved: true, editBeforeGps: true, manualOnly: true,
   },
 ]) {
   test(scenario, async ({ page, context }) => {
@@ -242,15 +250,24 @@ for (const { scenario, longitude, moved, editBeforeGps } of [
     await page.goto('/locations');
     await page.getByRole('button', { name: `Edit ${saved.label}` }).click();
     if (editBeforeGps) await page.getByLabel('Longitude').fill('2.123458');
-    await page.getByRole('button', { name: 'Use my location' }).click();
-    await expect(page.getByText(/Coordinates filled in/u)).toBeVisible();
+    if (gpsBeforeReturn !== undefined) {
+      await context.setGeolocation({ latitude: 1.123457, longitude: gpsBeforeReturn });
+      await page.getByRole('button', { name: 'Use my location' }).click();
+      await expect(page.getByLabel('Longitude')).toHaveValue(String(gpsBeforeReturn));
+      await context.setGeolocation({ latitude: 1.123457, longitude });
+    }
+    if (!manualOnly) {
+      await page.getByRole('button', { name: 'Use my location' }).click();
+      await expect(page.getByText(/Coordinates filled in/u)).toBeVisible();
+    }
     await page.getByRole('button', { name: 'Review location' }).click();
     await expect(page.getByRole('heading', { name: 'Confirm location' })).toBeVisible();
     const request = page.waitForRequest((event) =>
       event.method() === 'PATCH' && new URL(event.url()).pathname === `/api/v1/locations/${id}`);
     await page.getByRole('button', { name: 'Save location' }).click();
     expect((await request).postDataJSON()).toEqual(moved ? {
-      ...original, latitude: 1.123457, longitude, country: null, nameEn: null, nameJa: null,
+      ...original, latitude: manualOnly ? original.latitude : 1.123457, longitude,
+      country: null, nameEn: null, nameJa: null,
     } : original);
     await expect(page.getByText('Location saved.')).toBeVisible();
   });
@@ -302,6 +319,38 @@ test('place search credits GeoNames alongside the results', async ({ page }) => 
   await expect(attribution.getByRole('link', { name: 'Open-Meteo' })).toHaveAttribute('href', 'https://open-meteo.com/en/docs/geocoding-api');
   await expect(attribution.getByRole('link', { name: 'GeoNames' })).toHaveAttribute('href', 'https://www.geonames.org/');
   await expect(attribution.getByRole('link', { name: 'CC BY 4.0' })).toHaveAttribute('href', 'https://creativecommons.org/licenses/by/4.0/');
+});
+
+test('returning to a searched place keeps its precise coordinates and country after renaming', async ({ page, context }) => {
+  const place = {
+    id: 1, name: home.label, latitude: 1.1234567, longitude: 2.1234567,
+    timezone: 'UTC', country: 'Japan', region: null,
+  };
+  await context.grantPermissions(['geolocation']);
+  await page.route(/\/api\/v1\/locations\/search\?/u, (route) => route.fulfill({ json: { places: [place] } }));
+  await page.route('**/api/v1/locations', (route) => route.request().method() === 'POST'
+    ? route.fulfill({ status: 201, json: { location: { id: home.id, ...route.request().postDataJSON() } } })
+    : route.fulfill({ json: { locations: [] } }));
+
+  await page.goto('/locations');
+  await page.getByLabel('Search by place name').fill(place.name);
+  await page.getByRole('button', { name: 'Search', exact: true }).click();
+  await page.getByRole('button', { name: /Synthetic home/u }).click();
+  await page.getByLabel('Location name').fill('Renamed synthetic home');
+  const useLocation = page.getByRole('button', { name: 'Use my location' });
+  await context.setGeolocation({ latitude: 1.123457, longitude: 2.123458 });
+  await useLocation.click();
+  await expect(page.getByLabel('Longitude')).toHaveValue('2.123458');
+  await context.setGeolocation({ latitude: 1.123457, longitude: 2.123457 });
+  await useLocation.click();
+  await page.getByRole('button', { name: 'Review location' }).click();
+  const request = page.waitForRequest((event) =>
+    event.method() === 'POST' && new URL(event.url()).pathname === '/api/v1/locations');
+  await page.getByRole('button', { name: 'Save location' }).click();
+  expect((await request).postDataJSON()).toEqual({
+    label: 'Renamed synthetic home', latitude: place.latitude, longitude: place.longitude,
+    timezone: place.timezone, country: place.country, nameEn: null, nameJa: null,
+  });
 });
 
 test('Japanese preference persists while the public navigation remains usable in landscape', async ({ page }) => {

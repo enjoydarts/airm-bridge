@@ -6,6 +6,7 @@
   } from '#lib/management.js';
 
   type Field = 'label' | 'latitude' | 'longitude' | 'timezone';
+  type PlaceMetadata = Pick<LocationInput, 'latitude' | 'longitude' | 'country' | 'nameEn' | 'nameJa'>;
   const { t, language } = useLanguage();
   const fieldTitles: Record<Field, Localized> = {
     label: ['Location name', '地点名'],
@@ -19,10 +20,7 @@
   let latitude = $state<number | undefined>();
   let longitude = $state<number | undefined>();
   let timezone = $state('');
-  let country = $state<string | null>(null);
-  let nameEn = $state<string | null>(null);
-  let nameJa = $state<string | null>(null);
-  let metadataCoordinates: Pick<LocationInput, 'latitude' | 'longitude'> | undefined;
+  let originalPlace: PlaceMetadata | undefined;
   let editing = $state<string | null>(null);
   let deleting = $state<SavedLocation | null>(null);
   let pending = $state.raw<LocationInput | null>(null);
@@ -75,10 +73,7 @@
     latitude = location?.latitude;
     longitude = location?.longitude;
     timezone = location?.timezone ?? '';
-    country = location?.country ?? null;
-    nameEn = location?.nameEn ?? null;
-    nameJa = location?.nameJa ?? null;
-    metadataCoordinates = location;
+    originalPlace = location;
     if (location) nameInput?.focus();
   }
 
@@ -95,15 +90,13 @@
       resetReview();
       const gpsLatitude = Number(coords.latitude.toFixed(6));
       const gpsLongitude = Number(coords.longitude.toFixed(6));
-      if (metadataCoordinates &&
-          Number(metadataCoordinates.latitude.toFixed(6)) === gpsLatitude &&
-          Number(metadataCoordinates.longitude.toFixed(6)) === gpsLongitude) {
-        ({ latitude, longitude } = metadataCoordinates);
+      if (originalPlace &&
+          Number(originalPlace.latitude.toFixed(6)) === gpsLatitude &&
+          Number(originalPlace.longitude.toFixed(6)) === gpsLongitude) {
+        ({ latitude, longitude } = originalPlace);
       } else {
         latitude = gpsLatitude;
         longitude = gpsLongitude;
-        country = nameEn = nameJa = null;
-        metadataCoordinates = undefined;
       }
       if (!timezone) timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
       gpsStatus = ['Coordinates filled in. Check the location name and time zone before saving.', '座標を入力しました。地名とタイムゾーンを確認してから保存してください。'];
@@ -142,9 +135,7 @@
     latitude = place.latitude;
     longitude = place.longitude;
     timezone = place.timezone;
-    country = place.country;
-    nameEn = nameJa = null;
-    metadataCoordinates = place;
+    originalPlace = place;
     places = null;
     nameInput?.focus();
   }
@@ -181,7 +172,13 @@
       errorSummary?.focus();
       return;
     }
-    pending = { label: name, latitude, longitude, timezone: zone, country, nameEn, nameJa };
+    const metadata = originalPlace?.latitude === latitude && originalPlace.longitude === longitude
+      ? originalPlace
+      : undefined;
+    pending = {
+      label: name, latitude, longitude, timezone: zone,
+      country: metadata?.country ?? null, nameEn: metadata?.nameEn ?? null, nameJa: metadata?.nameJa ?? null,
+    };
     await tick();
     reviewHeading?.focus();
   }
