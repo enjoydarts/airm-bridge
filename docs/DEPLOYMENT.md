@@ -6,7 +6,7 @@
 | Staging | `airm-bridge-web-staging` on `workers.dev` | `airm-bridge-management-staging` | `airm-bridge-device-staging` on `workers.dev` |
 | Production | `airm-bridge.com` | `airm-bridge-management-production` | `api.airm-bridge.com` |
 
-The SvelteKit Worker forwards only allowlisted operations through its `MANAGEMENT_API` service binding. The management service and device API share data within their selected environment. Staging and production each use their own D1 database, KV namespace, rate limits, owner identity and administrator credentials. KV stores projected forecast data. D1 holds owner, device and location state.
+The SvelteKit Worker forwards only allowlisted operations through its `MANAGEMENT_API` service binding. The management service and device API share data within their selected environment. Staging and production each use their own D1 database, KV namespace, rate limits, owner identity and administrator credentials. KV stores allowlisted Open-Meteo forecast fields under hashed keys. Existing v1 keys for projected forecasts expire at their original TTL. D1 holds owner, device and location state.
 
 ## Local verification
 

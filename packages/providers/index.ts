@@ -8,6 +8,7 @@ export type { ChinaAqiConcentrations, ChinaAqiReport } from './china-aqi.ts';
 export { createOpenMeteoProvider, OpenMeteoUnavailableError } from './open-meteo.ts';
 export type {
   OpenMeteoAirQuality,
+  OpenMeteoForecastPersistence,
   OpenMeteoLocation,
   OpenMeteoOptions,
   OpenMeteoPlace,

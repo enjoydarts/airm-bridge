@@ -4,6 +4,8 @@ The provider retrieves weather and US AQI data with separate freshness windows. 
 
 The provider represents unavailable readings or unknown weather codes as null. US AQI remains separate from other AQI standards. The provider supports forward geocoding. Timeouts and upstream failures have bounded retries, stale results are identified explicitly, and simultaneous fetches for the same cache key share work within a Worker isolate.
 
+When the Edge Worker has a KV binding, it shares the original fetch time and allowlisted current and hourly forecast fields under v2 keys derived from a SHA-256 hash of the upstream forecast URL. The Worker projects those fields into hourly and daily results at read time using the requested IANA timezone. KV values contain timestamps and forecast fields for the requested metric. Geocoding uses the in-isolate cache. The default freshness windows remain 15 minutes for weather and 30 minutes for US AQI. After an upstream failure the maximum age for stale data remains two hours from the original fetch.
+
 ## Service use and data attribution
 
 The included adapter uses the free hosted Open-Meteo endpoints for eligible non-commercial use within the provider's request limits. Deployments that require commercial access need an integration with an eligible provider service. Weather and AQI requests send location coordinates to Open-Meteo. Forward geocoding sends the search term. The provider terms describe the handling of request logs. [Open-Meteo Terms & Privacy](https://open-meteo.com/en/terms) · [Service plans](https://open-meteo.com/en/pricing)

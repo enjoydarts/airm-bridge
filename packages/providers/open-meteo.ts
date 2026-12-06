@@ -1,10 +1,10 @@
 import { asObject, createOpenMeteoCache } from './open-meteo-cache.ts';
-import type { JsonObject, OpenMeteoResult } from './open-meteo-cache.ts';
+import type { JsonObject, OpenMeteoForecastPersistence, OpenMeteoResult } from './open-meteo-cache.ts';
 import { dailyBuckets, forecastTime, hourSeconds, timeFormatter } from './open-meteo-time.ts';
 import type { ForecastTime } from './open-meteo-time.ts';
 
 export { OpenMeteoUnavailableError } from './open-meteo-cache.ts';
-export type { OpenMeteoResult } from './open-meteo-cache.ts';
+export type { OpenMeteoForecastPersistence, OpenMeteoResult } from './open-meteo-cache.ts';
 
 export type OpenMeteoLocation = {
   latitude: number;
@@ -68,6 +68,7 @@ const weatherEndpoint = 'https://api.open-meteo.com/v1/forecast';
 const airQualityEndpoint = 'https://air-quality-api.open-meteo.com/v1/air-quality';
 const geocodingEndpoint = 'https://geocoding-api.open-meteo.com/v1/search';
 const weatherVariables = 'temperature_2m,relative_humidity_2m,weather_code,is_day,uv_index';
+const airQualityVariables = 'us_aqi';
 const geocodingCount = 10;
 
 function coordinatesValid(latitude: number, longitude: number): boolean {
@@ -114,6 +115,30 @@ function validForecast(body: JsonObject): boolean {
   const hourly = asObject(body.hourly);
   return Array.isArray(hourly?.time);
 }
+
+function forecastSnapshot(variables: string, maximumHours: number) {
+  const names = variables.split(',');
+  return (body: JsonObject): JsonObject | null => {
+    const hourly = asObject(body.hourly);
+    if (hourly === null || !Array.isArray(hourly.time) || hourly.time.length > maximumHours) return null;
+    const time = hourly.time.map(epoch);
+    const series: JsonObject = { time };
+    for (const name of names) {
+      const values = hourly[name];
+      if (Array.isArray(values)) series[name] = time.map((_, index) => finite(values[index]));
+    }
+    const source = asObject(body.current);
+    const timestamp = epoch(source?.time);
+    if (source === null || timestamp === null) return { hourly: series };
+    const current: JsonObject = { time: timestamp };
+    for (const name of names) current[name] = finite(source[name]);
+    return { hourly: series, current };
+  };
+}
+
+// Both requests include the preceding UTC day alongside their forecast days.
+const weatherSnapshot = forecastSnapshot(weatherVariables, 17 * 24);
+const airQualitySnapshot = forecastSnapshot(airQualityVariables, 7 * 24);
 
 function hourlySamples<T extends ForecastTime>(
   body: JsonObject, format: Intl.DateTimeFormat,
@@ -311,16 +336,23 @@ export function createOpenMeteoProvider(options: OpenMeteoOptions = {}) {
   });
 
   return {
-    async getWeather(location: OpenMeteoLocation): Promise<OpenMeteoResult<OpenMeteoWeather>> {
+    async getWeather(
+      location: OpenMeteoLocation, storage?: OpenMeteoForecastPersistence,
+    ): Promise<OpenMeteoResult<OpenMeteoWeather>> {
       const format = timeFormatter(location.timezone);
       const url = forecastUrl(weatherEndpoint, location, weatherVariables, 16);
       url.searchParams.set('temperature_unit', 'celsius');
-      const result = await get(url, weatherFreshMs, validForecast);
+      const result = await get(url, weatherFreshMs, validForecast,
+        storage && { storage, sanitize: weatherSnapshot });
       return { ...result, data: weatherForecast(result.data, Math.floor(now() / 1000), format) };
     },
-    async getAirQuality(location: OpenMeteoLocation): Promise<OpenMeteoResult<OpenMeteoAirQuality>> {
+    async getAirQuality(
+      location: OpenMeteoLocation, storage?: OpenMeteoForecastPersistence,
+    ): Promise<OpenMeteoResult<OpenMeteoAirQuality>> {
       const format = timeFormatter(location.timezone);
-      const result = await get(forecastUrl(airQualityEndpoint, location, 'us_aqi', 6), airQualityFreshMs, validForecast);
+      const url = forecastUrl(airQualityEndpoint, location, airQualityVariables, 6);
+      const result = await get(url, airQualityFreshMs, validForecast,
+        storage && { storage, sanitize: airQualitySnapshot });
       return { ...result, data: airQualityForecast(result.data, Math.floor(now() / 1000), format) };
     },
     async searchPlaces(query: string, language = 'en'): Promise<OpenMeteoResult<OpenMeteoPlace[]>> {

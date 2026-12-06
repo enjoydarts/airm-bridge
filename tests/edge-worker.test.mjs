@@ -3,6 +3,8 @@ import { createHash } from 'node:crypto';
 import { after, before, test } from 'node:test';
 import { Miniflare } from 'miniflare';
 import { createEdgeHandler } from '../apps/api/edge-worker.ts';
+import { createD1Store } from '../apps/api/storage/index.ts';
+import { createOpenMeteoProvider } from '../packages/providers/index.ts';
 import { applyD1Migrations } from './helpers/d1.mjs';
 
 const webOrigin = 'https://airm-bridge.com';
@@ -37,6 +39,7 @@ before(async () => {
     port: 0,
     cf: false,
     d1Databases: ['DB'],
+    kvNamespaces: ['PROVIDER_CACHE'],
   });
   const DB = await miniflare.getD1Database('DB');
   await applyD1Migrations(DB);
@@ -202,4 +205,62 @@ test('adds an explicitly assigned EPD station only to the owned management previ
   }), { ...device, ...settings });
   assert.equal((await current.json()).data.weather.aqi, null);
   assert.deepEqual(calls, ['Central/Western', 'Central/Western']);
+});
+
+test('device forecasts reproject shared KV snapshots during an upstream outage at local midnight', async () => {
+  const store = createD1Store(device.DB);
+  const owner = 'forecast-rollover-test';
+  await store.ensureUser(owner);
+  const { token: deviceToken } = await store.createDevice(owner, 'Forecast cache monitor');
+  const location = await store.createLocation(owner, {
+    label: 'Tokyo', latitude: 35, longitude: 139, timezone: 'Asia/Tokyo',
+  });
+  const env = { ...device, PROVIDER_CACHE: await miniflare.getKVNamespace('PROVIDER_CACHE') };
+  const auth = { Authorization: 'Bearer ' + deviceToken };
+  const midnight = Date.parse('2026-12-06T15:00:00Z') / 1000;
+  let clock = Date.parse('2026-12-06T14:49:00Z');
+  let failing = false;
+  let fetches = 0;
+  const isolate = () => createEdgeHandler(createOpenMeteoProvider({
+    now: () => clock,
+    fetch: async () => {
+      fetches++;
+      if (failing) return new Response(null, { status: 502 });
+      return Response.json({
+        hourly: { time: [midnight - 3600, midnight], temperature_2m: [12, 9], us_aqi: [20, 21] },
+      });
+    },
+  }));
+  const forecast = (serve, period, metric) => serve(
+    request(deviceOrigin, `/daily/${period}Forecasts?city_id=${location.id}&metric=${metric}`,
+      'GET', undefined, auth),
+    env,
+  );
+
+  const warm = isolate();
+  for (const [period, metric] of [['daily', 'weather'], ['hourly', 'aqi_us']]) {
+    const response = await forecast(warm, period, metric);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('X-AirM-Freshness'), 'fresh');
+    assert.match((await response.json()).data[0].date, /^2026-12-06/u);
+  }
+
+  clock = Date.parse('2026-12-06T15:22:00Z');
+  failing = true;
+  const restarted = isolate();
+  const daily = await forecast(restarted, 'daily', 'weather');
+  assert.equal(daily.status, 200);
+  assert.equal(daily.headers.get('X-AirM-Freshness'), 'stale');
+  const [day] = (await daily.json()).data;
+  assert.equal(day.date, '2026-12-07');
+  assert.equal(day.timestamp, midnight);
+  assert.equal(day.temperature.max, 9);
+
+  const hourly = await forecast(restarted, 'hourly', 'aqi_us');
+  assert.equal(hourly.status, 200);
+  assert.equal(hourly.headers.get('X-AirM-Freshness'), 'stale');
+  assert.deepEqual((await hourly.json()).data, [{
+    datetime: '2026-12-07 00:00', timestamp: midnight, value: 21, date: '2026-12-07 00:00',
+  }]);
+  assert.equal(fetches, 4);
 });
