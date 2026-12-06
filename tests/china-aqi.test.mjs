@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { calculateChinaAqi, calculateDailyChinaAqiFromHourlyMeans } from '../packages/providers/index.ts';
+import {
+  calculateChinaAqi, calculateChinaAqiReport, calculateDailyChinaAqiFromHourlyMeans,
+  calculateDailyChinaAqiReportFromHourlyMeans,
+} from '../packages/providers/index.ts';
 
 const clean = { so2: 0, no2: 0, co: 0, o3: 0, pm10: 0, pm2_5: 0 };
 
@@ -40,6 +43,32 @@ test('offline calculation requires a supported averaging period and six valid co
     assert.equal(calculateChinaAqi('hourly', { ...clean, pm2_5: 250, no2: value }), null);
   }
   assert.equal(calculateChinaAqi('instant', clean), null);
+});
+
+test('HJ 633–2026 reports an incomplete hourly or daily AQI only above 100', () => {
+  for (const period of ['hourly', 'daily']) {
+    const partial = { ...clean, co: null, pm2_5: 60 };
+    assert.deepEqual(calculateChinaAqiReport(period, partial), { aqi: null, validPollutants: 5 });
+    assert.deepEqual(calculateChinaAqiReport(period, { ...partial, pm2_5: 61 }), { aqi: 101, validPollutants: 5 });
+    assert.deepEqual(calculateChinaAqiReport(period, { ...partial, pm2_5: 61, no2: -1 }), {
+      aqi: 101, validPollutants: 4,
+    });
+    assert.deepEqual(calculateChinaAqiReport(period, { ...clean, pm2_5: 60 }), { aqi: 100, validPollutants: 6 });
+  }
+  const unavailable = { so2: null, no2: null, co: null, o3: null, pm10: null, pm2_5: null };
+  assert.deepEqual(calculateChinaAqiReport('hourly', unavailable), { aqi: null, validPollutants: 0 });
+  assert.equal(calculateChinaAqiReport('instant', clean), null);
+});
+
+test('daily reporting excludes invalid daily means and can publish a high AQI from the remaining pollutants', () => {
+  const day = (pm2_5) => Array.from({ length: 24 }, (_, hour) => ({
+    ...clean, pm2_5, co: hour < 5 ? null : 650, o3: hour < 6 ? null : 80,
+  }));
+  assert.deepEqual(calculateDailyChinaAqiReportFromHourlyMeans(day(60), 2), { aqi: null, validPollutants: 4 });
+  assert.deepEqual(calculateDailyChinaAqiReportFromHourlyMeans(day(61), 2), { aqi: 101, validPollutants: 4 });
+  assert.equal(calculateDailyChinaAqiFromHourlyMeans(day(61), 2), null);
+  assert.equal(calculateDailyChinaAqiReportFromHourlyMeans(day(61).slice(1), 2), null);
+  assert.equal(calculateDailyChinaAqiReportFromHourlyMeans(day(61), 3), null);
 });
 
 test('a natural day uses the maximum eight-hour ozone mean, including the midnight ending hour', () => {

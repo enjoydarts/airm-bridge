@@ -4,6 +4,7 @@ type AveragingPeriod = 'hourly' | 'daily';
 
 /** All six concentrations are in µg/m³, including carbon monoxide. */
 export type ChinaAqiConcentrations = Readonly<Record<Pollutant, number | null>>;
+export type ChinaAqiReport = Readonly<{ aqi: number | null; validPollutants: number }>;
 
 // HJ 633–2026 Table 3. Zero is the common origin. The CO columns are in µg/m³ here.
 const indexBreakpoints = [50, 100, 150, 200, 300, 400, 500];
@@ -61,15 +62,27 @@ function individualIndex(concentration: number, limits: readonly number[]): numb
  * Missing or invalid concentrations leave the result unavailable.
  */
 export function calculateChinaAqi(period: AveragingPeriod, concentrations: ChinaAqiConcentrations): number | null {
+  const report = calculateChinaAqiReport(period, concentrations);
+  return report?.validPollutants === pollutants.length ? report.aqi : null;
+}
+
+/** Apply the HJ 633–2026 reporting rule to already averaged concentrations. */
+export function calculateChinaAqiReport(
+  period: AveragingPeriod,
+  concentrations: ChinaAqiConcentrations,
+): ChinaAqiReport | null {
   if (period !== 'hourly' && period !== 'daily') return null;
   let index = 1;
+  let validPollutants = 0;
   for (const pollutant of pollutants) {
     const concentration = concentrations[pollutant];
-    if (typeof concentration !== 'number' || !Number.isFinite(concentration) || concentration < 0) return null;
+    if (typeof concentration !== 'number' || !Number.isFinite(concentration) || concentration < 0) continue;
+    validPollutants++;
     const rounded = roundConcentration(concentration, pollutant);
     index = Math.max(index, individualIndex(rounded, concentrationBreakpoints[period][pollutant]));
   }
-  return index;
+  // HJ 633 §5.3.1 permits incomplete reports only if the available pollutants put the AQI above 100.
+  return { aqi: validPollutants === pollutants.length || index > 100 ? index : null, validPollutants };
 }
 
 function roundedMeanConcentration(
@@ -116,6 +129,15 @@ export function calculateDailyChinaAqiFromHourlyMeans(
   hours: readonly (ChinaAqiConcentrations | null)[],
   areaClass: 1 | 2,
 ): number | null {
+  const report = calculateDailyChinaAqiReportFromHourlyMeans(hours, areaClass);
+  return report?.validPollutants === pollutants.length ? report.aqi : null;
+}
+
+/** Apply the daily reporting rule after validating each pollutant's averaging period. */
+export function calculateDailyChinaAqiReportFromHourlyMeans(
+  hours: readonly (ChinaAqiConcentrations | null)[],
+  areaClass: 1 | 2,
+): ChinaAqiReport | null {
   if (hours.length !== 24 || (areaClass !== 1 && areaClass !== 2)) return null;
 
   let validOzoneWindows = 0;
@@ -130,13 +152,13 @@ export function calculateDailyChinaAqiFromHourlyMeans(
 
   // HJ 663 §6.1.2 and §6.3.3. GB 3095 Table 1 supplies the applicable limit.
   const ozoneLimit = areaClass === 1 ? 100 : 160;
-  if (validOzoneWindows < 14 && maximumOzone <= ozoneLimit) return null;
+  const ozone = validOzoneWindows >= 14 || maximumOzone > ozoneLimit ? maximumOzone : null;
 
-  return calculateChinaAqi('daily', {
+  return calculateChinaAqiReport('daily', {
     so2: roundedMeanConcentration(hours, 'so2', 20),
     no2: roundedMeanConcentration(hours, 'no2', 20),
     co: roundedMeanConcentration(hours, 'co', 20),
-    o3: maximumOzone,
+    o3: ozone,
     pm10: roundedMeanConcentration(hours, 'pm10', 20),
     pm2_5: roundedMeanConcentration(hours, 'pm2_5', 20),
   });
