@@ -81,3 +81,24 @@ sha256sum "$name.tar.gz"
 An observer-only signed device bundle contains the project's compiled ARM64 `libairm-observe.so`, `manifest`, and `manifest.sig`. Place distribution notices and any corresponding source materials alongside the bundle. For the exact build candidate, record the full reviewed source commit and source archive SHA-256, toolchain image digest, Qt source version and archive SHA-256, build profile, and the SHA-256 of each compiled artifact copied into the bundle. Keep the ELF architecture, shared library dependencies, required symbol versions, and loader audit results with the build record. Exclude private device information from published checksums and provenance.
 
 Qt Core, Qt Network, and the C and C++ runtimes are shared libraries supplied by the target runtime. Use the candidate's ELF and loader results to identify the libraries it needs. Review the license texts, notices, corresponding source, and library replacement requirements for the planned distribution. Check replacement in the supported runtime with an ABI-compatible build of the library. The fixture integration image ships Qt 5.14.2 and OpenSSL 1.1 libraries. A container distribution needs its own inventory of packages and corresponding source. [AirM-Bridge license](../LICENSE) · [Qt 5.14.2 LGPLv3 text](https://github.com/qt/qtbase/blob/v5.14.2/LICENSE.LGPL3) · [Qt open-source obligations](https://www.qt.io/development/open-source-lgpl-obligations) · [GCC runtime exception](https://gcc.gnu.org/onlinedocs/libstdc%2B%2B/manual/license.html) · [OpenSSL licensing](https://openssl-library.org/source/license/)
+
+## Verify an extracted distribution
+
+Check that the license, redistribution notices, provenance, and corresponding source archive are alongside the signed bundle directory. The signed directory contains the declared artifacts, `manifest`, and `manifest.sig`. From a trusted checkout, use the public key, expected fingerprint, and expected manifest SHA-256 obtained independently of the bundle. Use the full reviewed source commit and expected source archive SHA-256 from the reviewed build record.
+
+```sh
+(
+  set -e
+  manifest_sha256=$(node device/scripts/release/bundle.ts verify \
+    "$bundle_dir" "$independently_trusted_public_pem" "$expected_public_key_sha256")
+  test "$manifest_sha256" = "$expected_manifest_sha256"
+  source_sha256=$(sha256sum < "$source_archive")
+  test "${source_sha256%% *}" = "$expected_source_sha256"
+  source_tar=$(mktemp)
+  trap 'rm -f "$source_tar"' EXIT
+  gzip -dc "$source_archive" > "$source_tar"
+  test "$(git get-tar-commit-id < "$source_tar")" = "$expected_source_commit"
+)
+```
+
+The bundle verifier checks the artifact SHA-256 values in the signed manifest. The remaining checks compare the manifest pin and the corresponding source against the separately obtained values.
