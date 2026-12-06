@@ -63,6 +63,19 @@ For an active [time-limited fixture staging window](DEPLOYMENT.md#time-limited-f
 
 The CGS2 loader, vendor Qt build, stock process lifetime, and device HTTPS trust store are separate verification gates. Device work requires approval and a recovery plan that preserves the stock binary and watchdog. The laboratory has no device installer or startup integration. [Linux dynamic loader](https://man7.org/linux/man-pages/man8/ld.so.8.html) · [Qt network manager](https://doc.qt.io/archives/qt-5.15/qnetworkaccessmanager.html)
 
+## Device resource measurements
+
+Record the stock application's resource baseline on the approved device under normal operation. Repeat with the same sampling interval and compare a representative workload during the approved trial and after recovery. Compare executable and boot identity locally, and retain aggregated measurements in the private device record.
+
+- Compute the application's CPU share as the change in its user and system CPU ticks from `/proc/<pid>/stat` divided by the change in total machine CPU ticks from `/proc/stat`. Use non-overlapping machine counters and report this as a share of all cores. [Linux process statistics](https://man7.org/linux/man-pages/man5/proc_pid_stat.5.html) · [Linux system statistics](https://man7.org/linux/man-pages/man5/proc_stat.5.html)
+- Sample the application's resident memory from `VmRSS` and system available memory from `MemAvailable`. Record the range and the process high-water mark `VmHWM` separately. Compare available space in `/userdata` and `/oem` before and after the trial.
+- For a standalone Qt probe, BusyBox `time` can report user CPU time, system CPU time, peak RSS in KiB, and elapsed seconds. Its process peak describes the independent probe. Measure the stock process during the integration trial to determine the in-process cost. [Linux resource usage](https://man7.org/linux/man-pages/man2/getrusage.2.html)
+
+```sh
+busybox time -f 'user_s=%U system_s=%S max_rss_kib=%M elapsed_s=%e' \
+  "$approved_probe" "$allowed_origin"
+```
+
 ## Device-scoped observation build
 
 Build the separate observer in the audited ARM64 toolchain using the owner's approved executable SHA-256. The default laboratory library uses the independent test executable's marker. The device build instead checks the current process and the private operator permit. Keep the approved digest and the corresponding build in the owner's private workspace.
