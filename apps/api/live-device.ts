@@ -148,7 +148,8 @@ async function weatherNowReply(
   const forecastLocation = publicLocation(place);
   try {
     const [weather, airQuality] = await Promise.all([
-      provider.getWeather(forecastLocation), provider.getAirQuality(forecastLocation),
+      provider.getWeather(forecastLocation, undefined, now),
+      provider.getAirQuality(forecastLocation),
     ]);
     const current = weather.data.current;
     const today = localTime(place.timezone, now);

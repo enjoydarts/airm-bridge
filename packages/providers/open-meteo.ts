@@ -337,14 +337,15 @@ export function createOpenMeteoProvider(options: OpenMeteoOptions = {}) {
 
   return {
     async getWeather(
-      location: OpenMeteoLocation, storage?: OpenMeteoForecastPersistence,
+      location: OpenMeteoLocation, storage?: OpenMeteoForecastPersistence, projectionAtMs?: number,
     ): Promise<OpenMeteoResult<OpenMeteoWeather>> {
       const format = timeFormatter(location.timezone);
       const url = forecastUrl(weatherEndpoint, location, weatherVariables, 16);
       url.searchParams.set('temperature_unit', 'celsius');
       const result = await get(url, weatherFreshMs, validForecast,
         storage && { storage, sanitize: weatherSnapshot });
-      return { ...result, data: weatherForecast(result.data, Math.floor(now() / 1000), format) };
+      const projectionTime = Math.floor((projectionAtMs ?? now()) / 1000);
+      return { ...result, data: weatherForecast(result.data, projectionTime, format) };
     },
     async getAirQuality(
       location: OpenMeteoLocation, storage?: OpenMeteoForecastPersistence,

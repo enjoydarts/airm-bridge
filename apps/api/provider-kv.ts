@@ -30,7 +30,7 @@ export function withProviderKv(provider: Provider, kv: ProviderKv): Provider {
   };
 
   return {
-    getWeather: (location) => provider.getWeather(location, storage),
+    getWeather: (location, _storage, projectionAtMs) => provider.getWeather(location, storage, projectionAtMs),
     getAirQuality: (location) => provider.getAirQuality(location, storage),
     searchPlaces: provider.searchPlaces,
   };

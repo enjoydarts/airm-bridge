@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { createDeviceHandler } from '../apps/api/live-device.ts';
+import { withProviderKv } from '../apps/api/provider-kv.ts';
 import { fixtureSet } from '../packages/contracts/index.ts';
 import { createOpenMeteoProvider } from '../packages/providers/index.ts';
 
@@ -275,6 +276,54 @@ test('known routes reject unsupported metrics, duplicate keys, extra keys, and b
   const method = await handler(request('/daily/locate', { method: 'POST' }));
   assert.equal(method.headers.get('Allow'), 'GET');
   await responseBody(method, 405);
+});
+
+test('weather now keeps the request day when a stale forecast is served after local midnight', async (t) => {
+  const requestTime = Date.parse('2026-12-02T14:59:59Z');
+  const midnight = Date.parse('2026-12-02T15:00:00Z');
+  t.mock.timers.enable({ apis: ['Date'], now: requestTime });
+  const location = { ...localLocation, timezone: 'Asia/Tokyo' };
+  const observation = Date.parse('2026-12-02T14:00:00Z') / 1000;
+  const time = [Date.parse('2026-12-01T15:00:00Z') / 1000, observation, midnight / 1000];
+  let providerTime = requestTime - 60_000;
+  let refreshFails = false;
+  const liveProvider = createOpenMeteoProvider({
+    now: () => providerTime,
+    weatherFreshMs: 1_000,
+    fetch: async (input) => {
+      if (new URL(input).hostname === 'air-quality-api.open-meteo.com') {
+        return Response.json({ hourly: { time } });
+      }
+      if (refreshFails) {
+        providerTime = midnight + 1_000;
+        return new Response(null, { status: 503 });
+      }
+      return Response.json({
+        current: { time: observation, temperature_2m: 16 },
+        hourly: { time, temperature_2m: [8, 16, 30] },
+      });
+    },
+  });
+  const snapshots = new Map();
+  const kvProvider = withProviderKv(liveProvider, {
+    get: async (key) => snapshots.get(key) ?? null,
+    put: async (key, value) => { snapshots.set(key, value); },
+  });
+  await kvProvider.getWeather(location);
+  providerTime = requestTime;
+  refreshFails = true;
+  const handler = createDeviceHandler({
+    store: { ...store, getLocation: async () => location },
+    provider: kvProvider,
+  });
+
+  const response = await handler(request('/daily/weatherNow?city_id=location_a'));
+  const { data } = await responseBody(response);
+  assert.equal(response.headers.get('X-AirM-Freshness'), 'stale');
+  assert.equal(data.city.timezoneFmt, 'UTC+9');
+  assert.equal(data.weather.pub_time, observation);
+  assert.equal(data.weather.temp_max, 16);
+  assert.equal(data.weather.temp_min, 8);
 });
 
 test('missing weather and AQI readings stay null and any stale now dataset marks the response stale', async () => {
