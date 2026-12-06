@@ -1,4 +1,6 @@
 from contextlib import closing, contextmanager
+import fcntl
+from hashlib import sha256
 import os
 from pathlib import Path
 import select
@@ -17,6 +19,7 @@ WRAPPER = ROOT / "wrapper"
 REFERENCE = ROOT / "original"
 MARKER = ROOT / "activate"
 ALIAS = ROOT / "alias"
+INSTALLER = Path(__file__).resolve().parent.parent / "scripts/release/release.sh"
 ARGS = ["original argv zero", "one two", "", "--flag"]
 ENV = {"FIXTURE_VALUE": "one two", "FIXTURE_EMPTY": ""}
 BASELINE = (
@@ -30,6 +33,7 @@ BASELINE = (
     "env=FIXTURE_EMPTY=\n"
 )
 ACTIVE = BASELINE + "env=AIRM_SYNTHETIC_ONESHOT=1\n"
+RELEASE_ACTIVE = BASELINE + "env=AIRM_SYNTHETIC_ONESHOT=release\n"
 
 
 def mountinfo():
@@ -74,11 +78,13 @@ def invoke(path=TARGET, environment=ENV, pass_fds=(), stdout=subprocess.PIPE):
     )
 
 
-def arm(contents=None, seconds=10):
+def arm(contents=None, seconds=10, release=False):
     if contents is None:
         # CLOCK_BOOTTIME is 7 on Linux. Python 3.6 omits the named constant.
         now = time.clock_gettime(getattr(time, "CLOCK_BOOTTIME", 7))
         contents = "expires_ms={}\n".format(int((now + seconds) * 1000))
+        if release:
+            contents += "release=fixture\n"
     with os.fdopen(os.open(str(MARKER), os.O_CREAT | os.O_WRONLY | os.O_EXCL, 0o600), "w") as marker:
         marker.write(contents)
 
@@ -110,6 +116,121 @@ class OneShotIntegration(unittest.TestCase):
 
     def test_normal_launch(self):
         self.assertLaunch()
+
+    def install_fixture_release(self, with_previous=False):
+        fake_root = ROOT / "release-root"
+        for directory in ("oem/bin", "oem/etc", "userdata"):
+            (fake_root / directory).mkdir(parents=True)
+        stock = fake_root / "oem/bin/QingSnow2App"
+        shutil.copy2(str(REFERENCE), str(stock))
+        (fake_root / "oem/etc/os-release").write_text("CLEARGRASS_VERSION=4.5.6_0175\n")
+        bundle = Path("fixture-bundle").resolve()
+        manifest = (bundle / "manifest").read_bytes()
+        artifact = (bundle / "libairm-observe.so").read_bytes()
+        manifest_format = (
+            "airm-bridge-release-v1\nmodel CGS2\nfirmware 4.5.6_0175\n"
+            "stock-sha256 {}\nartifact {} libairm-observe.so\n"
+        )
+        stock_digest = sha256(stock.read_bytes()).hexdigest()
+        expected_manifest = manifest_format.format(stock_digest, sha256(artifact).hexdigest()).encode("ascii")
+        self.assertEqual(manifest, expected_manifest)
+        pin = sha256(expected_manifest).hexdigest()
+
+        def install(source, manifest_pin):
+            subprocess.run(
+                ["sh", str(INSTALLER), "install", str(fake_root), "CGS2", "4.5.6_0175",
+                 str(source), manifest_pin], check=True, timeout=10,
+            )
+
+        previous = ""
+        if with_previous:
+            prior_bundle = ROOT / "previous-bundle"
+            prior_bundle.mkdir()
+            prior_artifact = artifact + b"alternate fixture"
+            prior_manifest = manifest_format.format(stock_digest, sha256(prior_artifact).hexdigest())
+            (prior_bundle / "manifest").write_text(prior_manifest)
+            (prior_bundle / "libairm-observe.so").write_bytes(prior_artifact)
+            previous = sha256(prior_manifest.encode("ascii")).hexdigest()
+            install(prior_bundle, previous)
+
+        install(bundle, pin)
+        managed = fake_root / "userdata/custom/airm-bridge"
+        self.assertEqual((managed / "state").read_text(),
+                         "enabled=false\ncurrent={}\nprevious={}\n".format(pin, previous))
+        installed = managed / "releases" / pin / "lib/libairm-observe.so"
+        self.assertEqual(installed.read_bytes(), artifact)
+        return installed
+
+    def test_guarded_release_loads_installed_library_once(self):
+        self.install_fixture_release()
+        arm(seconds=3, release=True)
+        with subprocess.Popen([str(WRAPPER), "--guard"], stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              universal_newlines=True) as guard:
+            try:
+                self.assertEqual(ready(guard), "ready\n")
+                self.assertLaunch(RELEASE_ACTIVE + "release=installed fixture\n")
+                self.assertEqual(target_mount_count(), 0)
+                self.assertFalse(MARKER.exists())
+                self.assertLaunch()
+            finally:
+                _, errors = guard.communicate(timeout=5)
+            self.assertEqual(guard.returncode, 0, errors)
+
+    def test_installed_release_requires_activation(self):
+        self.install_fixture_release()
+        with overlay():
+            self.assertLaunch()
+        self.assertEqual(target_mount_count(), 0)
+
+    def test_retained_release_after_rollback_uses_normal_startup(self):
+        installed = self.install_fixture_release(with_previous=True)
+        subprocess.run(
+            ["sh", str(INSTALLER), "rollback", str(ROOT / "release-root"), "CGS2", "4.5.6_0175"],
+            check=True, timeout=10,
+        )
+        self.assertTrue(installed.is_file())
+        self.assertTrue((installed.parents[3] / "state").read_text().endswith(
+            "\nprevious={}\n".format(installed.parents[1].name)))
+        arm(release=True)
+        with overlay():
+            self.assertLaunch()
+        self.assertEqual(target_mount_count(), 0)
+        self.assertFalse(MARKER.exists())
+
+    def test_release_activation_requires_installed_artifact(self):
+        arm(release=True)
+        with overlay():
+            self.assertLaunch()
+        self.assertEqual(target_mount_count(), 0)
+        self.assertFalse(MARKER.exists())
+
+    def test_release_activation_preserves_occupied_handoff_descriptor(self):
+        self.install_fixture_release()
+        with REFERENCE.open("rb") as source:
+            occupied = fcntl.fcntl(source, fcntl.F_DUPFD, 64)
+            try:
+                self.assertEqual(occupied, 64)
+                arm(release=True)
+                with overlay():
+                    self.assertLaunch(pass_fds=(occupied,))
+            finally:
+                os.close(occupied)
+        self.assertEqual(target_mount_count(), 0)
+        self.assertFalse(MARKER.exists())
+
+    def test_tampered_release_uses_normal_startup(self):
+        installed = self.install_fixture_release()
+        with installed.open("r+b") as artifact:
+            artifact.seek(-1, os.SEEK_END)
+            byte = artifact.read(1)
+            artifact.seek(-1, os.SEEK_END)
+            artifact.write(bytes([byte[0] ^ 1]))
+        arm(release=True)
+        with overlay():
+            self.assertLaunch()
+        self.assertEqual(target_mount_count(), 0)
+        self.assertFalse(MARKER.exists())
 
     def test_preopened_cache_file_and_directory_reach_original_after_private_mount(self):
         cache = ROOT / "weather-cache"

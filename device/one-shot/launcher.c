@@ -18,14 +18,19 @@
 
 #define FIXTURE_ROOT "/tmp/airm-one-shot-fixture"
 #define TARGET_NAME "app"
+#define RELEASE_FD 64
 
 static const char target_path[] = FIXTURE_ROOT "/" TARGET_NAME;
 static const char wrapper_path[] = FIXTURE_ROOT "/wrapper";
 static const char marker_name[] = "activate";
 static const char deadline_prefix[] = "expires_ms=";
+static const char release_line[] = "release=fixture\n";
 static const uint64_t maximum_lease_ms = 30000;
 static char indicator[] = "AIRM_SYNTHETIC_ONESHOT=1";
+static char release_indicator[] = "AIRM_SYNTHETIC_ONESHOT=release";
 extern char **environ;
+extern const unsigned char _binary_fixture_bundle_libairm_observe_so_start[];
+extern const unsigned char _binary_fixture_bundle_libairm_observe_so_end[];
 
 enum mount_state { UNSAFE, RESTORED, OVERLAY };
 
@@ -126,17 +131,25 @@ static uint64_t boottime_ms(void) {
     return (uint64_t)now.tv_sec * 1000 + (uint64_t)now.tv_nsec / 1000000;
 }
 
-static uint64_t active_deadline(int fd) {
-    char content[32];
+static uint64_t active_deadline(int fd, bool *release) {
+    char content[64];
     const size_t prefix_length = sizeof(deadline_prefix) - 1;
     ssize_t bytes = read(fd, content, sizeof(content));
     if (bytes <= (ssize_t)prefix_length + 1 || bytes >= (ssize_t)sizeof(content) ||
         memcmp(content, deadline_prefix, prefix_length) != 0 || content[bytes - 1] != '\n') {
         return 0;
     }
+    char *newline = memchr(content + prefix_length, '\n', (size_t)bytes - prefix_length);
+    size_t end = (size_t)(newline - content);
+    size_t trailer = (size_t)bytes - end - 1;
+    *release = trailer == sizeof(release_line) - 1 &&
+               memcmp(newline + 1, release_line, trailer) == 0;
+    if (trailer != 0 && !*release) {
+        return 0;
+    }
     uint64_t deadline = 0;
-    for (size_t i = prefix_length; i < (size_t)bytes - 1; ++i) {
-        if (content[i] < '0' || content[i] > '9') {
+    for (size_t i = prefix_length; i < end; ++i) {
+        if (content[i] < '0' || content[i] > '9' || deadline > (UINT64_MAX - 9) / 10) {
             return 0;
         }
         deadline = deadline * 10 + (unsigned)(content[i] - '0');
@@ -145,15 +158,117 @@ static uint64_t active_deadline(int fd) {
     return now != 0 && deadline > now && deadline - now <= maximum_lease_ms ? deadline : 0;
 }
 
-static bool consume_marker(int root) {
+static uint64_t consume_marker(int root, bool *release) {
     struct stat status;
     int fd = open_marker(root, &status);
     if (fd < 0) {
+        return 0;
+    }
+    uint64_t deadline = active_deadline(fd, release);
+    close(fd);
+    return unlinkat(root, marker_name, 0) == 0 ? deadline : 0;
+}
+
+static bool matches_built_library(int fd, const struct stat *status) {
+    const unsigned char *expected = _binary_fixture_bundle_libairm_observe_so_start;
+    size_t size = (uintptr_t)_binary_fixture_bundle_libairm_observe_so_end - (uintptr_t)expected;
+    if (!trusted_regular(status) || (status->st_mode & 07777) != 0600 ||
+        status->st_nlink != 1 || status->st_size < 0 || (uintmax_t)status->st_size != size) {
         return false;
     }
-    uint64_t deadline = active_deadline(fd);
+    for (size_t offset = 0; offset < size;) {
+        unsigned char buffer[4096];
+        size_t remaining = size - offset;
+        ssize_t bytes = pread(fd, buffer, remaining < sizeof(buffer) ? remaining : sizeof(buffer), offset);
+        if (bytes <= 0 || memcmp(buffer, expected + offset, (size_t)bytes) != 0) {
+            return false;
+        }
+        offset += (size_t)bytes;
+    }
+    return true;
+}
+
+static int open_private_path(int root, unsigned root_id, const char *const directories[]) {
+    int dir = root;
+    for (size_t i = 0; directories[i] != NULL; ++i) {
+        int next = openat(dir, directories[i], O_DIRECTORY | O_NOFOLLOW | O_RDONLY | O_CLOEXEC);
+        if (dir != root) {
+            close(dir);
+        }
+        struct stat status;
+        if (next < 0) {
+            return -1;
+        }
+        if (fstat(next, &status) != 0 || status.st_uid != 0 ||
+            (status.st_mode & 0022) != 0 || mount_id(next) != root_id) {
+            close(next);
+            return -1;
+        }
+        dir = next;
+    }
+    return dir;
+}
+
+static bool selects_fixture_release(int managed, unsigned root_id) {
+    static const char prefix[] = "enabled=false\ncurrent=" FIXTURE_RELEASE_PIN "\nprevious=";
+    size_t prefix_size = sizeof(prefix) - 1;
+    char state[sizeof(prefix) + 65];
+    struct stat status;
+    int fd = openat(managed, "state", O_NOFOLLOW | O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) {
+        return false;
+    }
+    bool trusted = fstat(fd, &status) == 0 && trusted_regular(&status) &&
+                   (status.st_mode & 07777) == 0600 && status.st_nlink == 1 &&
+                   mount_id(fd) == root_id;
+    ssize_t count = trusted ? read(fd, state, sizeof(state)) : -1;
     close(fd);
-    return unlinkat(root, marker_name, 0) == 0 && deadline != 0;
+    if (count < 0 || count != status.st_size ||
+        ((size_t)count != prefix_size + 1 && (size_t)count != prefix_size + 65) ||
+        memcmp(state, prefix, prefix_size) != 0 || state[count - 1] != '\n') {
+        return false;
+    }
+    if ((size_t)count == prefix_size + 1) {
+        return true;
+    }
+    const char *previous = state + prefix_size;
+    return strspn(previous, "0123456789abcdef") == 64 &&
+           memcmp(previous, FIXTURE_RELEASE_PIN, 64) != 0;
+}
+
+static int open_installed_library(int root, unsigned root_id, int *manager_lock) {
+    static const char *const manager_path[] = {
+        "release-root", "userdata", "custom", "airm-bridge", NULL,
+    };
+    static const char *const library_path[] = {"releases", FIXTURE_RELEASE_PIN, "lib", NULL};
+    int managed = open_private_path(root, root_id, manager_path);
+    if (managed < 0) {
+        return -1;
+    }
+    *manager_lock = managed;
+    if (flock(managed, LOCK_SH | LOCK_NB) != 0 || !selects_fixture_release(managed, root_id)) {
+        return -1;
+    }
+    int dir = open_private_path(managed, root_id, library_path);
+    if (dir < 0) {
+        return -1;
+    }
+    int fd = openat(dir, "libairm-observe.so", O_NOFOLLOW | O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    close(dir);
+    if (fd < 0) {
+        return -1;
+    }
+    struct stat status;
+    int handoff = -1;
+    if (fstat(fd, &status) == 0 && mount_id(fd) == root_id && matches_built_library(fd, &status)) {
+        handoff = fcntl(fd, F_DUPFD, RELEASE_FD);
+    }
+    close(fd);
+    if (handoff != RELEASE_FD && handoff >= 0) {
+        close(handoff);
+        handoff = -1;
+    }
+    return handoff;
 }
 
 static bool trial_descriptors_are_safe(void) {
@@ -200,7 +315,7 @@ static bool trial_descriptors_are_safe(void) {
     return complete;
 }
 
-static char **activated_environment(void) {
+static char **activated_environment(bool release) {
     if (getenv("AIRM_SYNTHETIC_ONESHOT") != NULL) {
         return NULL;
     }
@@ -211,7 +326,7 @@ static char **activated_environment(void) {
     char **augmented = calloc(count + 2, sizeof(*augmented));
     if (augmented != NULL) {
         memcpy(augmented, environ, count * sizeof(*augmented));
-        augmented[count] = indicator;
+        augmented[count] = release ? release_indicator : indicator;
     }
     return augmented;
 }
@@ -250,7 +365,8 @@ static int guard_fixture(int root, unsigned root_id, const struct stat *wrapper,
     if (lease < 0) {
         return refuse();
     }
-    uint64_t deadline = active_deadline(lease);
+    bool release;
+    uint64_t deadline = active_deadline(lease, &release);
     if (deadline == 0 || mount(wrapper_path, target_path, NULL, MS_BIND, NULL) != 0) {
         return refuse();
     }
@@ -338,15 +454,28 @@ int main(int argc, char *argv[]) {
         return refuse();
     }
 
-    if (detached && consume_marker(root)) {
+    bool release = false;
+    uint64_t deadline = detached ? consume_marker(root, &release) : 0;
+    if (deadline != 0) {
         struct stat reference;
         unsigned reference_id;
         if (read_fixture_file(root, "original", &reference, &reference_id) &&
             reference_id == root_id && same_inode(&original, &reference) &&
             trial_descriptors_are_safe()) {
-            char **environment = activated_environment();
+            char **environment = activated_environment(release);
             if (environment != NULL) {
-                execve(target_path, argv, environment);
+                int manager_lock = -1;
+                int library = release ? open_installed_library(root, root_id, &manager_lock) : -1;
+                uint64_t now = boottime_ms();
+                if (!release || (library >= 0 && now != 0 && now < deadline)) {
+                    execve(target_path, argv, environment);
+                }
+                if (library >= 0) {
+                    close(library);
+                }
+                if (manager_lock >= 0) {
+                    close(manager_lock);
+                }
                 free(environment);
             }
         }

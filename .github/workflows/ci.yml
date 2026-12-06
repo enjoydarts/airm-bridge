@@ -52,12 +52,14 @@ jobs:
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         shell: bash
         run: |
-          tar --format ustar -C device/one-shot -cf - Makefile launcher.c fixture-app.c check.py | \
+          tar --format ustar -C device -cf - \
+            one-shot/Makefile one-shot/launcher.c one-shot/fixture-app.c one-shot/fixture-dso.c \
+            one-shot/check.py scripts/release/release.sh | \
             docker run --rm -i --platform linux/arm64 --pull never --network none \
               --read-only --tmpfs /tmp:rw,exec,nosuid,nodev,mode=0700 \
               --cap-drop ALL --cap-add SYS_ADMIN --security-opt no-new-privileges \
               --security-opt apparmor=unconfined \
               --memory 512m --pids-limit 64 airm-bridge-lab:ci \
-              /bin/sh -ec 'mkdir /tmp/source && tar --no-same-owner -xf - -C /tmp/source && timeout -k 5s 45s make -C /tmp/source check'
+              /bin/sh -ec 'mkdir /tmp/source && tar --no-same-owner -xf - -C /tmp/source && timeout -k 5s 45s make -C /tmp/source/one-shot check'
       - run: docker build --platform linux/arm64 --target fixture-integration -f device/build/Dockerfile -t airm-bridge-fixtures:ci .
       - run: docker run --rm --network none --platform linux/arm64 airm-bridge-fixtures:ci

@@ -10,19 +10,24 @@ The synthetic `wrapper --guard` mode checks the original file and installs the f
 
 The harness owns the private fixture directory. Its inode check assumes this trusted setup and cannot detect in-place edits to the reference. The mount check and lazy detach are separate syscalls. Guard termination and noncooperating edits to the namespace require independent recovery. Device testing of the timed guard and watchdog recovery requires approved validation.
 
+The package test builds a synthetic shared library and checks its manifest and SHA-256 pin independently in the Python harness. The ordinary release installer stages the package in a disposable fake root under the fixture directory and leaves its startup selector disabled. Adding a second line, `release=fixture`, to the lease opts one launch into the package test.
+
+After the guarded detach, the launcher takes the release manager's directory lock in shared mode and checks that its disabled selector names the build-pinned release as current. It opens the exact installed library, requires the path components to stay on the private tmpfs, rejects symlinks, and compares the library bytes with the build's embedded copy. It passes the opened file on descriptor 64 and appends `AIRM_SYNTHETIC_ONESHOT=release` without replacing caller values. The restored fixture checks the bytes again and uses `dlopen` on that descriptor. An absent or expired lease, rollback to another release, changed or missing library, occupied handoff descriptor, or caller-supplied indicator uses the ordinary startup path. The launcher and fixture assume the harness controls the root-owned private directory during the launch. [Dynamic loading](https://man7.org/linux/man-pages/man3/dlopen.3.html)
+
 ## Run the harness
 
-From the repository root, use a local ARM64 `airm-bridge-observation:local` image from the existing device lab build. The command transfers only the four fixture sources through standard input. `SYS_ADMIN` enables the test mounts inside the disposable container, and the outer timeout caps the harness at 45 seconds before its five-second kill deadline. The binaries use the image's dynamically linked glibc under the LGPL. [Docker network isolation](https://docs.docker.com/engine/network/drivers/none/) · [glibc copy conditions](https://sourceware.org/glibc/manual/latest/html_node/Copying.html)
+From the repository root, use a local ARM64 `airm-bridge-observation:local` image from the existing device lab build. The command transfers the fixture sources and release installer through standard input. `SYS_ADMIN` enables the test mounts inside the disposable container, and the outer timeout caps the harness at 45 seconds before its five-second kill deadline. The binaries use the image's dynamically linked glibc under the LGPL. [Docker network isolation](https://docs.docker.com/engine/network/drivers/none/) · [glibc copy conditions](https://sourceware.org/glibc/manual/latest/html_node/Copying.html)
 
 ```sh
 set -o pipefail
-COPYFILE_DISABLE=1 tar --format ustar -C device/one-shot -cf - \
-  Makefile launcher.c fixture-app.c check.py | \
+COPYFILE_DISABLE=1 tar --format ustar -C device -cf - \
+  one-shot/Makefile one-shot/launcher.c one-shot/fixture-app.c \
+  one-shot/fixture-dso.c one-shot/check.py scripts/release/release.sh | \
   docker run --rm -i --platform linux/arm64 --pull never --network none \
     --read-only --tmpfs /tmp:rw,exec,nosuid,nodev,mode=0700 \
     --cap-drop ALL --cap-add SYS_ADMIN --security-opt no-new-privileges \
     --memory 512m --pids-limit 64 airm-bridge-observation:local \
-    /bin/sh -ec 'mkdir /tmp/source && tar --no-same-owner -xf - -C /tmp/source && timeout -k 5s 45s make -C /tmp/source check'
+    /bin/sh -ec 'mkdir /tmp/source && tar --no-same-owner -xf - -C /tmp/source && timeout -k 5s 45s make -C /tmp/source/one-shot check'
 ```
 
 The harness checks executable path, process name, arguments, and environment against a direct fixture launch. It also tests marker expiry and concurrent starts, refusals for unrelated wrappers and stacked or shared overlays, and guarded cleanup after controller termination or loss of the readiness pipe. It confirms that a replacement mount of the same file and a mount at an unrelated path are both preserved.
