@@ -107,7 +107,8 @@ function prepareSignedBundle(t) {
   writeFileSync(secret, keys.privateKey.export({ format: 'pem', type: 'pkcs8' }), { mode: 0o600 });
   writeFileSync(trusted, keys.publicKey.export({ format: 'pem', type: 'spki' }));
   writeFileSync(join(artifacts, hook), Buffer.alloc(130_000, 0x41));
-  return { device, artifacts, directory, secret, trusted, keys };
+  const fingerprint = sha256(keys.publicKey.export({ format: 'der', type: 'spki' }));
+  return { device, artifacts, directory, secret, trusted, keys, fingerprint };
 }
 
 function bundleCommand(...args) {
@@ -122,7 +123,7 @@ function createBundle(fixture, output = fixture.directory) {
 
 test('a verified Ed25519 bundle supplies the digest for a disabled staged install', (t) => {
   const fixture = prepareSignedBundle(t);
-  const { artifacts, directory, device, trusted, secret } = fixture;
+  const { artifacts, directory, device, trusted, secret, fingerprint } = fixture;
   writeFileSync(join(artifacts, agent), 'optional synthetic agent');
   writeFileSync(join(artifacts, 'QingSnow2App'), stock);
   writeFileSync(join(artifacts, 'device-token.txt'), 'synthetic secret');
@@ -130,7 +131,7 @@ test('a verified Ed25519 bundle supplies the digest for a disabled staged instal
   assert.deepEqual(readdirSync(directory).sort(), [agent, hook, 'manifest', 'manifest.sig'].sort());
 
   const manifest = readFileSync(join(directory, 'manifest'));
-  const verified = bundleCommand('verify', directory, trusted);
+  const verified = bundleCommand('verify', directory, trusted, fingerprint);
   success(verified);
   const digest = sha256(manifest);
   assert.equal(verified.stdout, `${digest}\n`);
@@ -153,28 +154,55 @@ test('a verified Ed25519 bundle supplies the digest for a disabled staged instal
 
 test('verification rejects a different key and changes to the signed metadata or payload', (t) => {
   const fixture = prepareSignedBundle(t);
-  const { directory, device, trusted } = fixture;
+  const { directory, device, trusted, fingerprint } = fixture;
   success(createBundle(fixture));
   const different = join(device.workspace, 'different.pem');
   const { publicKey } = generateKeyPairSync('ed25519');
   writeFileSync(different, publicKey.export({ format: 'pem', type: 'spki' }));
   for (const key of [different, fixture.secret]) {
-    const result = bundleCommand('verify', directory, key);
-    failure(result, /signature|public key/iu);
+    const result = bundleCommand('verify', directory, key, fingerprint);
+    failure(result, /fingerprint mismatch|public key/iu);
     assert.equal(result.stdout, '');
   }
   const path = join(directory, 'manifest');
   const manifest = readFileSync(path);
   writeFileSync(path, Buffer.concat([manifest, Buffer.from('extra\n')]));
-  failure(bundleCommand('verify', directory, trusted), /signature/iu);
+  failure(bundleCommand('verify', directory, trusted, fingerprint), /signature/iu);
   writeFileSync(path, manifest);
   writeFileSync(join(directory, hook), 'modified content');
-  failure(bundleCommand('verify', directory, trusted), /artifact.*digest/iu);
+  failure(bundleCommand('verify', directory, trusted, fingerprint), /artifact.*digest/iu);
+});
+
+test('verification requires the independently trusted public key fingerprint', (t) => {
+  const fixture = prepareSignedBundle(t);
+  const { device, directory, trusted, fingerprint } = fixture;
+  success(createBundle(fixture));
+
+  const other = generateKeyPairSync('ed25519');
+  const otherPem = join(device.workspace, 'other-public.pem');
+  const otherFingerprint = sha256(other.publicKey.export({ format: 'der', type: 'spki' }));
+  writeFileSync(otherPem, other.publicKey.export({ format: 'pem', type: 'spki' }));
+  const manifest = readFileSync(join(directory, 'manifest'));
+  writeFileSync(join(directory, 'manifest.sig'), sign(null, manifest, other.privateKey));
+
+  const mismatch = bundleCommand('verify', directory, otherPem, fingerprint);
+  failure(mismatch, /public key fingerprint mismatch/iu);
+  assert.equal(mismatch.stdout, '');
+  success(bundleCommand('verify', directory, otherPem, otherFingerprint));
+
+  const omitted = bundleCommand('verify', directory, trusted);
+  failure(omitted, /TRUSTED_PUBLIC_KEY_SHA256/u);
+  assert.equal(omitted.stdout, '');
+  for (const malformed of ['', 'A'.repeat(64), 'g'.repeat(64), `${fingerprint}\n`]) {
+    const result = bundleCommand('verify', directory, otherPem, malformed);
+    failure(result, /fingerprint.*lowercase hexadecimal/iu);
+    assert.equal(result.stdout, '');
+  }
 });
 
 test('verification rejects signed unsupported manifests and unexpected bundle entries', (t) => {
   const fixture = prepareSignedBundle(t);
-  const { directory, keys, trusted } = fixture;
+  const { directory, keys, trusted, fingerprint } = fixture;
   success(createBundle(fixture));
   const path = join(directory, 'manifest');
   const signature = join(directory, 'manifest.sig');
@@ -182,11 +210,11 @@ test('verification rejects signed unsupported manifests and unexpected bundle en
   const unsupported = Buffer.from(manifest.replace(firmware, '9.9.9_0000'));
   writeFileSync(path, unsupported);
   writeFileSync(signature, sign(null, unsupported, keys.privateKey));
-  failure(bundleCommand('verify', directory, trusted), /unsupported.*manifest/iu);
+  failure(bundleCommand('verify', directory, trusted, fingerprint), /unsupported.*manifest/iu);
   writeFileSync(path, manifest);
   writeFileSync(signature, sign(null, Buffer.from(manifest), keys.privateKey));
   writeFileSync(join(directory, 'extra'), 'not declared');
-  failure(bundleCommand('verify', directory, trusted), /unexpected.*bundle/iu);
+  failure(bundleCommand('verify', directory, trusted, fingerprint), /unexpected.*bundle/iu);
 });
 
 test('bundle creation preserves existing paths and refuses symlinks, exposed keys, and renamed stock', (t) => {

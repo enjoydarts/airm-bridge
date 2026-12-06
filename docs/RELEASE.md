@@ -21,7 +21,7 @@ node device/scripts/release/bundle.ts create \
   "$build_dir" "$bundle_dir" "$stock_sha256" "$release_private_pem"
 ```
 
-Obtain the Ed25519 public key in PEM format and its expected SHA-256 fingerprint from a source trusted by the owner and independent of the bundle. Use Bash and OpenSSL to print the fingerprint of the public key's DER-encoded SubjectPublicKeyInfo. Compare the hexadecimal digest with the expected value and proceed to bundle verification only if the command succeeds and the digests match. [OpenSSL pkey](https://docs.openssl.org/3.5/man1/openssl-pkey/) · [OpenSSL dgst](https://docs.openssl.org/3.5/man1/openssl-dgst/)
+Obtain the Ed25519 public key in PEM format and the expected fingerprint from a source trusted by the owner and independent of the bundle. The fingerprint is the 64-character lowercase hexadecimal SHA-256 digest of the public key's DER-encoded SubjectPublicKeyInfo. The owner can calculate the fingerprint for distribution with Bash and OpenSSL. [OpenSSL pkey](https://docs.openssl.org/3.5/man1/openssl-pkey/) · [OpenSSL dgst](https://docs.openssl.org/3.5/man1/openssl-dgst/)
 
 ```bash
 (
@@ -33,10 +33,10 @@ Obtain the Ed25519 public key in PEM format and its expected SHA-256 fingerprint
 
 ```sh
 manifest_sha256=$(node device/scripts/release/bundle.ts verify \
-  "$bundle_dir" "$independently_trusted_public_pem")
+  "$bundle_dir" "$independently_trusted_public_pem" "$expected_public_key_sha256")
 ```
 
-Verification checks the signature, supported target, exact file list, and contents. A successful verification prints just the manifest SHA-256 pin for the installer. The installer checks that pin and the artifact digests again during staging. Keep each verified bundle and its pin together when transferring it to the staging environment.
+Verification compares the supplied fingerprint with the parsed public key before checking the signature, supported target, exact file list, and contents. A successful verification prints just the manifest SHA-256 pin for the installer. The installer checks that pin and the artifact digests again during staging. Keep each verified bundle and its pin together when transferring it to the staging environment.
 
 ## Exercise the lifecycle in a disposable device root
 

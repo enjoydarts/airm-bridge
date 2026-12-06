@@ -116,9 +116,14 @@ function createBundle(source: string, bundle: string, stockDigest: string, keyPa
   }
 }
 
-function verifyBundle(bundle: string, keyPath: string): string {
+function verifyBundle(bundle: string, keyPath: string, expectedFingerprint: string): string {
+  if (expectedFingerprint.length !== 64 || !/^[a-f0-9]+$/u.test(expectedFingerprint)) {
+    throw new Error('Supply the trusted public key fingerprint as 64 lowercase hexadecimal characters');
+  }
   if (!lstatSync(bundle).isDirectory()) throw new Error('Expected a regular bundle directory');
   const key = loadKey(keyPath, false);
+  const fingerprint = createHash('sha256').update(key.export({ format: 'der', type: 'spki' })).digest('hex');
+  if (fingerprint !== expectedFingerprint) throw new Error('Release public key fingerprint mismatch');
   const manifest = readMetadata(join(bundle, 'manifest'), manifestLimit);
   const signature = readMetadata(join(bundle, 'manifest.sig'), signatureBytes);
   if (signature.length !== signatureBytes || !verify(null, manifest, key, signature)) {
@@ -150,10 +155,10 @@ try {
   const [action, first, second, third, fourth, ...extra] = process.argv.slice(2);
   if (action === 'create' && first && second && third && fourth && extra.length === 0) {
     createBundle(first, second, third, fourth);
-  } else if (action === 'verify' && first && second && third === undefined) {
-    console.log(verifyBundle(first, second));
+  } else if (action === 'verify' && first && second && third !== undefined && fourth === undefined) {
+    console.log(verifyBundle(first, second, third));
   } else {
-    throw new Error('Usage: bundle.ts create BUILD_DIR BUNDLE STOCK_SHA256 PRIVATE_KEY | verify BUNDLE TRUSTED_PUBLIC_KEY');
+    throw new Error('Usage: bundle.ts create BUILD_DIR BUNDLE STOCK_SHA256 PRIVATE_KEY | verify BUNDLE TRUSTED_PUBLIC_KEY TRUSTED_PUBLIC_KEY_SHA256');
   }
 } catch (error) {
   const message = error instanceof Error ? error.message : 'Release bundle operation failed';
