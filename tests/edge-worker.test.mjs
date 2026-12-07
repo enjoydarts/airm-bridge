@@ -244,8 +244,8 @@ test('serves the selected device weather through the same city ID after a Vistin
     timezone, timezone_gmt: 'GMT+5:45', coordinate: { latitude: '27.71', longitude: '85.32' },
   } });
 
-  const readWeather = async (path, query = '') => {
-    const response = await get(`/daily/${path}?city_id=${place.data.city_id}${query}`);
+  const readWeather = async (path, query = '', cityId = place.data.city_id) => {
+    const response = await get(`/daily/${path}?city_id=${cityId}${query}`);
     assert.equal(response.status, 200);
     assert.equal(response.headers.get('X-AirM-Freshness'), 'fresh');
     return response.json();
@@ -287,13 +287,14 @@ test('serves the selected device weather through the same city ID after a Vistin
   await edgeWorker.scheduled({ cron: '*/5 * * * *', scheduledTime: nextPoll }, syncEnv);
   assert.equal(vistink.mock.callCount(), 2);
 
-  const current = await readWeather('weatherNow');
-  assert.equal(current.data.city_id, place.data.city_id);
+  const cachedVendorCity = '101010100';
+  const current = await readWeather('weatherNow', '', cachedVendorCity);
+  assert.equal(current.data.city_id, cachedVendorCity);
   assert.equal(current.data.weather.temperature, 7.25);
   assert.equal(current.data.weather.aqi_us, 47);
   const movedForecast = await readWeather('hourlyForecasts', '&metric=weather');
   assert.deepEqual(movedForecast.data.map((row) => row.temperature.value), Array(24).fill(8));
-  const movedAqi = await readWeather('hourlyForecasts', '&metric=aqi_us');
+  const movedAqi = await readWeather('hourlyForecasts', '&metric=aqi_us', cachedVendorCity);
   assert.deepEqual(movedAqi.data.map((row) => row.value), Array(24).fill(48));
   const secondUpstream = upstream.mock.calls.slice(2).map(({ arguments: [url] }) =>
     [url.pathname, url.searchParams.get('latitude'), url.searchParams.get('longitude')]);

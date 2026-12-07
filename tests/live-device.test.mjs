@@ -134,30 +134,80 @@ test('a failed location response record preserves the compatibility response', a
   assert.equal(locate.data.city_id, localLocation.id);
 });
 
-test('a synced assignment uses a city ID scoped to the device and supplies its saved coordinates', async () => {
+test('valid cached city IDs use only the authenticated device’s synced coordinates', async () => {
   const synced = {
     ...assignment, source: 'sync', locationId: null, observedAt: device.updatedAt,
     location: { ...localLocation, id: null, latitude: 27.7, longitude: 85.3, timezone: 'Asia/Kathmandu' },
   };
   const seen = [];
+  const requestedLocations = [];
   const handler = createDeviceHandler({
-    store: { ...store, getAssignment: async () => synced },
+    store: {
+      ...store,
+      getAssignment: async (ownerId, deviceId) => ownerId === device.ownerId && deviceId === device.id ? synced : null,
+      getLocation: async (...args) => {
+        requestedLocations.push(args);
+        return store.getLocation(...args);
+      },
+    },
     provider: {
-      ...provider,
       getWeather: async (place) => {
-        seen.push(place);
+        seen.push(['weather', place]);
         return provider.getWeather();
+      },
+      getAirQuality: async (place) => {
+        seen.push(['aqi', place]);
+        return provider.getAirQuality();
       },
     },
   });
   const locate = await responseBody(await handler(request('/daily/locate')));
   assert.equal(locate.data.city_id, 'ab_device_a');
   assert.equal(locate.data.timezone_gmt, 'GMT+5:45');
-  const response = await handler(request('/daily/hourlyForecasts?city_id=ab_device_a&metric=weather'));
-  assert.equal(response.headers.get('X-AirM-Freshness'), 'fresh');
-  await responseBody(response);
-  await responseBody(await handler(request('/daily/hourlyForecasts?city_id=ab_device_b&metric=weather')), 404);
-  assert.deepEqual(seen, [{ latitude: 27.7, longitude: 85.3, timezone: 'Asia/Kathmandu' }]);
+  for (const authorization of [null, `Bearer ${'cd'.repeat(32)}`]) {
+    const unauthenticated = await handler(request('/daily/weatherNow?city_id=101010100', { authorization }));
+    assert.deepEqual(await responseBody(unauthenticated, 401), { code: 1003, desc: 'Unauthorized' });
+  }
+  for (const path of [
+    '/daily/weatherNow?city_id=ab_device_a%2Fother',
+    '/daily/weatherNow?city_id=ab_device_a&city_id=ab_device_b',
+    '/daily/hourlyForecasts?city_id=ab_device_a',
+  ]) await responseBody(await handler(request(path)), 400);
+  assert.deepEqual(seen, []);
+
+  const aliases = [
+    locate.data.city_id, '101010100', 'ab_device_b', localLocation.id, savedLocation.id, privateLocation.id, 'ab_',
+  ];
+  const coordinates = { latitude: 27.7, longitude: 85.3, timezone: 'Asia/Kathmandu' };
+  for (const cityId of aliases) {
+    const query = `?city_id=${cityId}`;
+    const current = await responseBody(await handler(request(`/daily/weatherNow${query}`)));
+    assert.equal(current.data.city_id, cityId);
+    assert.equal(current.data.city.timezone, coordinates.timezone);
+    assert.equal(current.data.weather.aqi_us, 21);
+    const hourly = await handler(request(`/daily/hourlyForecasts${query}&metric=weather`));
+    assert.equal(hourly.headers.get('X-AirM-Freshness'), 'fresh');
+    assert.equal((await responseBody(hourly)).data[0].temperature.value, 10);
+    const dailyAqi = await responseBody(await handler(request(`/daily/dailyForecasts${query}&metric=aqi_us`)));
+    assert.deepEqual(dailyAqi.data[0], { date, timestamp, min: 15, max: 27 });
+  }
+  assert.deepEqual(requestedLocations, []);
+  assert.deepEqual(seen.filter(([metric]) => metric === 'weather').map(([, place]) => place),
+    Array(aliases.length * 2).fill(coordinates));
+  assert.deepEqual(seen.filter(([metric]) => metric === 'aqi').map(([, place]) => place),
+    Array(aliases.length * 2).fill(coordinates));
+});
+
+test('devices without a synced assignment only resolve their own saved city IDs', async () => {
+  for (const getAssignment of [store.getAssignment, async () => null]) {
+    const handler = createDeviceHandler({ store: { ...store, getAssignment }, provider });
+    const saved = await responseBody(await handler(request('/daily/weatherNow?city_id=location_b')));
+    assert.equal(saved.data.city_id, 'location_b');
+    for (const id of ['101010100', 'ab_device_a', 'ab_device_b', 'location_c']) {
+      const unknown = await handler(request(`/daily/dailyForecasts?city_id=${id}&metric=weather`));
+      assert.deepEqual(await responseBody(unknown, 404), { code: 1005, desc: 'Unknown city' });
+    }
+  }
 });
 
 test('live successes preserve the known forecast shapes and US AQI on all four forecasts', async (t) => {

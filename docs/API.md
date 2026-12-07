@@ -33,4 +33,6 @@ To exercise display behavior near the current date, use `AIRMBRIDGE_FIXTURE_AT=n
 
 ## Live synchronized locations
 
-For a synchronized assignment, `/daily/locate` returns a stable `ab_<device ID>` and the latest saved label and coordinates. Each current-weather or forecast request with that ID reads the latest synchronized coordinates for the authenticated device. A newer Vistink observation takes effect on the next weather request with the same ID, even if the client has yet to call `/daily/locate` again. The next location response carries the updated label. The synchronization configuration supplies the timezone.
+For a synchronized assignment, `/daily/locate` returns a stable `ab_<device ID>` and the latest saved label and coordinates. Current-weather and forecast requests accept any well-formed `city_id` for a device with a synchronized assignment, including a city ID the client saved earlier. The authenticated device's latest Vistink observation supplies the forecast location. The current-weather response echoes the requested ID for client compatibility. A subsequent `/daily/locate` response carries the updated label. The synchronization configuration supplies the timezone.
+
+Weather requests for devices without a synchronized assignment resolve `city_id` against locations owned by the authenticated owner.

@@ -188,10 +188,9 @@ export function createDeviceHandler({ store, provider, allowRequest }: DeviceHan
   }
 
   async function resolveCity(device: Device, id: string): Promise<CityLocation | null> {
-    if (id === `ab_${device.id}`) {
-      const assignment = await activeAssignment(device);
-      return assignment?.source === 'sync' ? assignment.location : null;
-    }
+    const assignment = await activeAssignment(device);
+    if (assignment?.source === 'sync') return assignment.location;
+    if (id === `ab_${device.id}`) return null;
     const location = await store.getLocation(device.ownerId, id);
     return location?.id === id && location.ownerId === device.ownerId ? location : null;
   }
