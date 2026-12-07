@@ -163,7 +163,7 @@ test('marks a synced revision only after its authenticated location response', a
   assert.equal((await preview()).assignment.lastServedRevision, 2);
 });
 
-test('serves current and forecast weather for the selected Vistink-synced device', async (t) => {
+test('serves the selected device weather through the same city ID after a Vistink move', async (t) => {
   const clock = Date.parse('2026-12-06T00:14:00Z');
   t.mock.timers.enable({ apis: ['Date'], now: clock });
   const owner = 'vistink-weather-contract';
@@ -175,7 +175,7 @@ test('serves current and forecast weather for the selected Vistink-synced device
   const readToken = 'v'.repeat(43);
   const origin = 'https://vistink-contract.invalid';
   const timezone = 'Asia/Kathmandu';
-  const observation = {
+  let observation = {
     latitude: 27.71, longitude: 85.32, label: 'Synthetic Vistink place', observedAt: new Date(clock - 1000).toISOString(),
   };
   const vistink = t.mock.method(globalThis, 'fetch', async (url, init) => {
@@ -187,10 +187,11 @@ test('serves current and forecast weather for the selected Vistink-synced device
     assert.equal(headers.has('Cookie'), false);
     return Response.json(observation);
   });
-  await edgeWorker.scheduled({ cron: '*/5 * * * *', scheduledTime: clock }, {
+  const syncEnv = {
     ...web, ADMIN_OWNER_ID: owner, VISTINK_LOCATION_ORIGIN: origin, VISTINK_LOCATION_READ_TOKEN: readToken,
     VISTINK_LOCATION_SYNC_TOKEN: syncToken, VISTINK_LOCATION_DEVICE_ID: selected.id, VISTINK_LOCATION_TIMEZONE: timezone,
-  });
+  };
+  await edgeWorker.scheduled({ cron: '*/5 * * * *', scheduledTime: clock }, syncEnv);
   assert.equal(vistink.mock.callCount(), 1);
 
   const hour = 3600;
@@ -208,23 +209,28 @@ test('serves current and forecast weather for the selected Vistink-synced device
     assert.equal(url.searchParams.get('latitude'), String(observation.latitude));
     assert.equal(url.searchParams.get('longitude'), String(observation.longitude));
     assert.equal(url.searchParams.get('timezone'), 'UTC');
+    const moved = url.searchParams.get('latitude') === '27.42';
     if (url.origin + url.pathname === 'https://air-quality-api.open-meteo.com/v1/air-quality') {
-      return Response.json({ current: { time: pubTime, us_aqi: 21 }, hourly: { time: [] } });
+      return Response.json({
+        current: { time: pubTime, us_aqi: moved ? 47 : 21 },
+        hourly: { time: time.slice(0, 7 * 24), us_aqi: time.slice(0, 7 * 24).map(() => moved ? 48 : 22) },
+      });
     }
     assert.equal(url.origin + url.pathname, 'https://api.open-meteo.com/v1/forecast');
     assert.equal(url.searchParams.get('temperature_unit'), 'celsius');
     return Response.json({
-      current: { time: pubTime, temperature_2m: 17.25, weather_code: 3, is_day: 1, uv_index: 2 },
+      current: { time: pubTime, temperature_2m: moved ? 7.25 : 17.25, weather_code: 3, is_day: 1, uv_index: 2 },
       hourly: {
-        time, temperature_2m: time.map(() => 12), relative_humidity_2m: time.map(() => 50),
+        time, temperature_2m: time.map(() => moved ? 8 : 12), relative_humidity_2m: time.map(() => 50),
         weather_code: time.map(() => 3), is_day: time.map(() => 1),
       },
     });
   });
-  const serve = createEdgeHandler(createOpenMeteoProvider({ now: () => clock, fetch: upstream }));
+  const serve = createEdgeHandler(createOpenMeteoProvider({ fetch: upstream }));
+  const deviceEnv = { ...device, PROVIDER_CACHE: await miniflare.getKVNamespace('PROVIDER_CACHE') };
   const get = (path, bearer = deviceToken) => serve(request(deviceOrigin, path, 'GET', undefined, {
     Authorization: 'Bearer ' + bearer,
-  }), device);
+  }), deviceEnv);
   const denied = await get('/daily/locate', syncToken);
   assert.equal(denied.status, 401);
   assert.deepEqual(await denied.json(), { code: 1003, desc: 'Unauthorized' });
@@ -272,6 +278,38 @@ test('serves current and forecast weather for the selected Vistink-synced device
     }),
   });
   assert.deepEqual(upstream.mock.calls.map(({ arguments: [url] }) => url.pathname).sort(), ['/v1/air-quality', '/v1/forecast']);
+
+  const nextPoll = clock + 5 * 60 * 1000;
+  t.mock.timers.setTime(nextPoll);
+  observation = {
+    latitude: 27.42, longitude: 86.68, label: 'Second synthetic Vistink place', observedAt: new Date(nextPoll - 1000).toISOString(),
+  };
+  await edgeWorker.scheduled({ cron: '*/5 * * * *', scheduledTime: nextPoll }, syncEnv);
+  assert.equal(vistink.mock.callCount(), 2);
+
+  const current = await readWeather('weatherNow');
+  assert.equal(current.data.city_id, place.data.city_id);
+  assert.equal(current.data.weather.temperature, 7.25);
+  assert.equal(current.data.weather.aqi_us, 47);
+  const movedForecast = await readWeather('hourlyForecasts', '&metric=weather');
+  assert.deepEqual(movedForecast.data.map((row) => row.temperature.value), Array(24).fill(8));
+  const movedAqi = await readWeather('hourlyForecasts', '&metric=aqi_us');
+  assert.deepEqual(movedAqi.data.map((row) => row.value), Array(24).fill(48));
+  const secondUpstream = upstream.mock.calls.slice(2).map(({ arguments: [url] }) =>
+    [url.pathname, url.searchParams.get('latitude'), url.searchParams.get('longitude')]);
+  assert.deepEqual(secondUpstream.sort(), [
+    ['/v1/air-quality', '27.42', '86.68'], ['/v1/forecast', '27.42', '86.68'],
+  ]);
+
+  const { assignment, revision } = await store.getLocationState(owner, selected.id);
+  assert.equal(revision, 2);
+  assert.equal(assignment.lastServedRevision, 1);
+  const relocated = await get('/daily/locate');
+  assert.equal(relocated.status, 200);
+  assert.deepEqual(await relocated.json(), { code: 0, data: {
+    ...place.data, name: observation.label, name_cn: observation.label, name_en: observation.label,
+    name_cn_tw: observation.label, coordinate: { latitude: '27.42', longitude: '86.68' },
+  } });
 });
 
 test('adds an explicitly assigned EPD station only to the owned management preview', async () => {

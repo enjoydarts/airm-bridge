@@ -30,3 +30,7 @@ The allowlist matches the canonical path exposed by the Fetch runtime. URL parse
 The local fixture provider keeps the supplied timestamps and values verbatim, including historical discrepancies between local display time and epoch. Counts and values describe the supplied data. China-style `metric=aqi` remains outside the supported metric set. The independent live [deployment targets](DEPLOYMENT.md) use D1 and the provider adapter.
 
 To exercise display behavior near the current date, use `AIRMBRIDGE_FIXTURE_AT=now npm run dev` with the public synthetic set. An ISO 8601 timestamp with an explicit offset also works for repeatable tests. The runner adjusts the current and hourly response to the selected UTC hour and the daily response to UTC midnight. It takes a single snapshot at startup and preserves the synthetic values and forecast lengths. Run regular contract tests with the original fixture timestamps.
+
+## Live synchronized locations
+
+For a synchronized assignment, `/daily/locate` returns a stable `ab_<device ID>` and the latest saved label and coordinates. Each current-weather or forecast request with that ID reads the latest synchronized coordinates for the authenticated device. A newer Vistink observation takes effect on the next weather request with the same ID, even if the client has yet to call `/daily/locate` again. The next location response carries the updated label. The synchronization configuration supplies the timezone.
