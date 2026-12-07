@@ -333,8 +333,9 @@
     {/if}
     {#if deleteStatus}<p class="notice success" role="status">{t(...deleteStatus)}</p>{/if}
     {#if !loading && !loadProblem && !locations.length}
-      <p class="muted">{t('You have no saved locations yet.', '保存済みの地点はありません。')}</p>
+      <p class="muted">{t('You have no manually saved locations yet.', '手動で保存した地点はありません。')}</p>
     {/if}
+    <p><a class="inline-link" href="/devices">{t('View device assignments', 'デバイスの割り当て地点を確認')}</a></p>
     {#each locations as location (location.id)}
       <article class="location compact-stack">
         <h3>{location.label}</h3>

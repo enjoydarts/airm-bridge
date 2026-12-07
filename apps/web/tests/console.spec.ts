@@ -8,6 +8,36 @@ const device = {
 const home = { id: 'place-a', label: 'Synthetic home', latitude: 1, longitude: 2, timezone: 'UTC' };
 const office = { id: 'place-b', label: 'Synthetic office', latitude: 3, longitude: 4, timezone: 'UTC' };
 
+test('finds a synced device location from the empty saved places list', async ({ page }) => {
+  const observedAt = '2026-12-06T00:00:00.000Z';
+  const location = { label: 'Synthetic sync', latitude: 5.125, longitude: -6.25, timezone: 'Asia/Tokyo' };
+  await page.route('**/api/v1/locations', (route) => route.fulfill({ json: { locations: [] } }));
+  await page.route('**/api/v1/devices', (route) => route.fulfill({ json: { devices: [device] } }));
+  await page.route('**/api/v1/devices/test-device/preview', (route) => route.fulfill({
+    json: {
+      device, preview: null, locationRevision: 1,
+      assignment: {
+        source: 'sync', locationId: null, location, revision: 1,
+        lastServedRevision: null, updatedAt: observedAt, observedAt,
+      },
+    },
+  }));
+
+  await page.goto('/locations');
+  const saved = page.getByRole('region', { name: 'Saved locations' });
+  await expect(saved).toContainText('You have no manually saved locations yet.');
+  await saved.getByRole('link', { name: 'View device assignments' }).click();
+  await expect(page).toHaveURL(/\/devices$/u);
+  await page.getByRole('link', { name: device.label, exact: true }).click();
+
+  const status = page.getByRole('region', { name: 'Device status' });
+  await expect(status.getByText(location.label, { exact: true })).toBeVisible();
+  await expect(status.getByText(String(location.latitude), { exact: true })).toBeVisible();
+  await expect(status.getByText(String(location.longitude), { exact: true })).toBeVisible();
+  await expect(status.getByText(location.timezone, { exact: true })).toBeVisible();
+  await expect(status.getByText('Location sync', { exact: true })).toBeVisible();
+});
+
 test('an expired session redirects to login without placing credentials in the URL', async ({ page }) => {
   await page.route('**/api/v1/devices', (route) => route.fulfill({ status: 401, json: { error: 'unauthorized' } }));
   await page.goto('/devices');

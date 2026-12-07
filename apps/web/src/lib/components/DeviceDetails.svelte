@@ -214,9 +214,9 @@
     <p class="panel muted" role="status">{t('Loading device…', 'デバイスを読み込み中…')}</p>
   {:else if details}
     <div class="grid-two split">
-      <section class="panel stack">
+      <section class="panel stack" aria-labelledby="device-status-title">
         <div class="section-head">
-          <h2>{t('Device status', 'デバイスの状態')}</h2>
+          <h2 id="device-status-title">{t('Device status', 'デバイスの状態')}</h2>
           <button type="button" onclick={refresh} disabled={loading || busy}>{t('Refresh', '更新')}</button>
         </div>
         {#if details.device.revokedAt}
@@ -227,6 +227,9 @@
           <div><dt>{t('Current location', '割り当て地点')}</dt><dd>{details.assignment?.location.label ?? t('Unassigned', '未割り当て')}</dd></div>
           <div><dt>{t('Location revision', '地点リビジョン')}</dt><dd class="numeric">{revision}</dd></div>
           {#if details.assignment}
+            <div><dt>{t('Latitude', '緯度')}</dt><dd class="numeric">{details.assignment.location.latitude}</dd></div>
+            <div><dt>{t('Longitude', '経度')}</dt><dd class="numeric">{details.assignment.location.longitude}</dd></div>
+            <div><dt>{t('Time zone', 'タイムゾーン')}</dt><dd>{details.assignment.location.timezone}</dd></div>
             <div>
               <dt>{t('Location API response', '地点APIの応答')}</dt>
               <dd>
