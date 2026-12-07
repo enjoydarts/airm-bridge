@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { after, before, test } from 'node:test';
 import { Miniflare } from 'miniflare';
-import { createEdgeHandler } from '../apps/api/edge-worker.ts';
+import edgeWorker, { createEdgeHandler } from '../apps/api/edge-worker.ts';
 import { createD1Store } from '../apps/api/storage/index.ts';
 import { createOpenMeteoProvider } from '../packages/providers/index.ts';
 import { applyD1Migrations } from './helpers/d1.mjs';
@@ -161,6 +161,117 @@ test('marks a synced revision only after its authenticated location response', a
   assert.equal(next.lastServedRevision, 1);
   assert.equal((await get('/daily/locate')).status, 200);
   assert.equal((await preview()).assignment.lastServedRevision, 2);
+});
+
+test('serves current and forecast weather for the selected Vistink-synced device', async (t) => {
+  const clock = Date.parse('2026-12-06T00:14:00Z');
+  t.mock.timers.enable({ apis: ['Date'], now: clock });
+  const owner = 'vistink-weather-contract';
+  const store = createD1Store(web.DB);
+  await store.ensureUser(owner);
+  const { device: selected, token: deviceToken } = await store.createDevice(owner, 'Selected monitor');
+  const { token: otherToken } = await store.createDevice(owner, 'Other monitor');
+  const { token: syncToken } = await store.rotateSyncToken(owner, selected.id);
+  const readToken = 'v'.repeat(43);
+  const origin = 'https://vistink-contract.invalid';
+  const timezone = 'Asia/Kathmandu';
+  const observation = {
+    latitude: 27.71, longitude: 85.32, label: 'Synthetic Vistink place', observedAt: new Date(clock - 1000).toISOString(),
+  };
+  const vistink = t.mock.method(globalThis, 'fetch', async (url, init) => {
+    assert.equal(String(url), origin + '/v1/location');
+    assert.equal(init.method, 'GET');
+    assert.equal(init.redirect, 'manual');
+    const headers = new Headers(init.headers);
+    assert.equal(headers.get('Authorization'), 'Bearer ' + readToken);
+    assert.equal(headers.has('Cookie'), false);
+    return Response.json(observation);
+  });
+  await edgeWorker.scheduled({ cron: '*/5 * * * *', scheduledTime: clock }, {
+    ...web, ADMIN_OWNER_ID: owner, VISTINK_LOCATION_ORIGIN: origin, VISTINK_LOCATION_READ_TOKEN: readToken,
+    VISTINK_LOCATION_SYNC_TOKEN: syncToken, VISTINK_LOCATION_DEVICE_ID: selected.id, VISTINK_LOCATION_TIMEZONE: timezone,
+  });
+  assert.equal(vistink.mock.callCount(), 1);
+
+  const hour = 3600;
+  const day = 24 * hour;
+  const utcDay = Date.parse('2026-12-06T00:00:00Z') / 1000;
+  const offset = 5 * hour + 45 * 60;
+  const pubTime = clock / 1000;
+  const time = Array.from({ length: 17 * 24 }, (_, i) => utcDay - day + i * hour);
+  const upstream = t.mock.fn(async (url, init) => {
+    assert.equal(init.method, 'GET');
+    assert.equal(init.credentials, 'omit');
+    assert.equal(init.redirect, 'manual');
+    const headers = new Headers(init.headers);
+    assert.equal(headers.has('Authorization') || headers.has('Cookie'), false);
+    assert.equal(url.searchParams.get('latitude'), String(observation.latitude));
+    assert.equal(url.searchParams.get('longitude'), String(observation.longitude));
+    assert.equal(url.searchParams.get('timezone'), 'UTC');
+    if (url.origin + url.pathname === 'https://air-quality-api.open-meteo.com/v1/air-quality') {
+      return Response.json({ current: { time: pubTime, us_aqi: 21 }, hourly: { time: [] } });
+    }
+    assert.equal(url.origin + url.pathname, 'https://api.open-meteo.com/v1/forecast');
+    assert.equal(url.searchParams.get('temperature_unit'), 'celsius');
+    return Response.json({
+      current: { time: pubTime, temperature_2m: 17.25, weather_code: 3, is_day: 1, uv_index: 2 },
+      hourly: {
+        time, temperature_2m: time.map(() => 12), relative_humidity_2m: time.map(() => 50),
+        weather_code: time.map(() => 3), is_day: time.map(() => 1),
+      },
+    });
+  });
+  const serve = createEdgeHandler(createOpenMeteoProvider({ now: () => clock, fetch: upstream }));
+  const get = (path, bearer = deviceToken) => serve(request(deviceOrigin, path, 'GET', undefined, {
+    Authorization: 'Bearer ' + bearer,
+  }), device);
+  const denied = await get('/daily/locate', syncToken);
+  assert.equal(denied.status, 401);
+  assert.deepEqual(await denied.json(), { code: 1003, desc: 'Unauthorized' });
+  assert.equal((await get('/daily/locate', otherToken)).status, 404);
+  const located = await get('/daily/locate');
+  assert.equal(located.status, 200);
+  const place = await located.json();
+  assert.deepEqual(place, { code: 0, data: {
+    city_id: `ab_${selected.id}`, name: observation.label, name_cn: observation.label, name_en: observation.label,
+    name_cn_tw: observation.label, country: '', country_cn: '', country_en: '', country_cn_tw: '', area_cn_second: '',
+    timezone, timezone_gmt: 'GMT+5:45', coordinate: { latitude: '27.71', longitude: '85.32' },
+  } });
+
+  const readWeather = async (path, query = '') => {
+    const response = await get(`/daily/${path}?city_id=${place.data.city_id}${query}`);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('X-AirM-Freshness'), 'fresh');
+    return response.json();
+  };
+  assert.deepEqual(await readWeather('weatherNow'), { code: 0, data: {
+    city_id: place.data.city_id, city: { enAddress: { country: '' }, timezone, timezoneFmt: 'UTC+5:45' },
+    weather: {
+      pub_time: pubTime, skycon: 'CLOUDY', temp_max: 12, temp_min: 12, temperature: 17.25,
+      aqi: null, aqi_us: 21, ultraviolet: 2, vehicle_limit: { type: null },
+    },
+  } });
+  assert.deepEqual(await readWeather('hourlyForecasts', '&metric=weather'), {
+    code: 0,
+    data: Array.from({ length: 24 }, (_, i) => {
+      const timestamp = utcDay + i * hour;
+      const datetime = new Date((timestamp + offset) * 1000).toISOString().slice(0, 16).replace('T', ' ');
+      return { datetime, date: datetime, timestamp, skycon: { date: datetime, value: 'CLOUDY' },
+        temperature: { datetime, timestamp, value: 12 }, humidity: { datetime, timestamp, value: 0.5 } };
+    }),
+  });
+  assert.deepEqual(await readWeather('dailyForecasts', '&metric=weather'), {
+    code: 0,
+    data: Array.from({ length: 15 }, (_, i) => {
+      const utcDate = utcDay + i * day;
+      const date = new Date(utcDate * 1000).toISOString().slice(0, 10);
+      const timestamp = utcDate - offset;
+      return { date, timestamp, skycon: { datetime: date, value: 'CLOUDY', day: 'CLOUDY', night: null },
+        temperature: { date, timestamp, max: 12, min: 12, avg: 12 },
+        humidity: { date, timestamp, max: 0.5, min: 0.5, avg: 0.5 } };
+    }),
+  });
+  assert.deepEqual(upstream.mock.calls.map(({ arguments: [url] }) => url.pathname).sort(), ['/v1/air-quality', '/v1/forecast']);
 });
 
 test('adds an explicitly assigned EPD station only to the owned management preview', async () => {
