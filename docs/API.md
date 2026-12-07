@@ -35,4 +35,6 @@ To exercise display behavior near the current date, use `AIRMBRIDGE_FIXTURE_AT=n
 
 For a synchronized assignment, `/daily/locate` returns a stable `ab_<device ID>` and the latest saved label and coordinates. Current-weather and forecast requests accept any well-formed `city_id` for a device with a synchronized assignment, including a city ID the client saved earlier. The authenticated device's latest Vistink observation supplies the forecast location. The current-weather response echoes the requested ID for client compatibility. A subsequent `/daily/locate` response carries the updated label. The synchronization configuration supplies the timezone.
 
+Successful live responses for synchronized assignments include `X-AirM-Location-Revision` on `/daily/locate`, `/daily/weatherNow`, and both hourly and daily forecasts for `weather` and `aqi_us`. The header contains the positive integer revision as a decimal string. Treat separate responses for the same authenticated device as belonging to one synchronized revision only when they all carry the same header value. Manual assignments omit the header.
+
 Weather requests for devices without a synchronized assignment resolve `city_id` against locations owned by the authenticated owner.

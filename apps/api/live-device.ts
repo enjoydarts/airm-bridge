@@ -46,6 +46,13 @@ function success(data: unknown, freshness?: Freshness): Response {
   return json({ code: 0, data }, 200, freshness === undefined ? undefined : { 'X-AirM-Freshness': freshness });
 }
 
+function withLocationRevision(response: Response, revision?: number): Response {
+  if (response.ok && revision !== undefined && Number.isSafeInteger(revision) && revision > 0) {
+    response.headers.set('X-AirM-Location-Revision', String(revision));
+  }
+  return response;
+}
+
 function hasKeys(query: URLSearchParams, keys: readonly string[]): boolean {
   return query.size === keys.length && keys.every((key) => query.has(key));
 }
@@ -187,12 +194,12 @@ export function createDeviceHandler({ store, provider, allowRequest }: DeviceHan
     return assignment?.deviceId === device.id && assignment.location.ownerId === device.ownerId ? assignment : null;
   }
 
-  async function resolveCity(device: Device, id: string): Promise<CityLocation | null> {
+  async function resolveCity(device: Device, id: string): Promise<{ place: CityLocation; revision?: number } | null> {
     const assignment = await activeAssignment(device);
-    if (assignment?.source === 'sync') return assignment.location;
+    if (assignment?.source === 'sync') return { place: assignment.location, revision: assignment.revision };
     if (id === `ab_${device.id}`) return null;
     const location = await store.getLocation(device.ownerId, id);
-    return location?.id === id && location.ownerId === device.ownerId ? location : null;
+    return location?.id === id && location.ownerId === device.ownerId ? { place: location } : null;
   }
 
   return async function handleDevice(request: Request): Promise<Response> {
@@ -221,7 +228,7 @@ export function createDeviceHandler({ store, provider, allowRequest }: DeviceHan
           // Keep the location response available if recording its revision fails.
           await store.recordLocationResponse(device, assignment.revision).catch(() => {});
         }
-        return response;
+        return withLocationRevision(response, assignment.source === 'sync' ? assignment.revision : undefined);
       }
 
       if (path === '/daily/searchCity') {
@@ -246,13 +253,13 @@ export function createDeviceHandler({ store, provider, allowRequest }: DeviceHan
       if (id === null || !cityIdPattern.test(id)) return fail('query');
       if (isForecast && metric !== 'weather' && metric !== 'aqi_us') return fail('metric');
 
-      const place = await resolveCity(device, id);
-      if (!place) return fail('city');
-      if (metric === 'weather' || metric === 'aqi_us') {
-        const period = path === '/daily/hourlyForecasts' ? 'hourly' : 'daily';
-        return await forecastReply(provider, publicLocation(place), metric, period);
-      }
-      return await weatherNowReply(provider, id, place, now);
+      const resolved = await resolveCity(device, id);
+      if (!resolved) return fail('city');
+      const { place, revision } = resolved;
+      const response = metric === 'weather' || metric === 'aqi_us'
+        ? await forecastReply(provider, publicLocation(place), metric, path === '/daily/hourlyForecasts' ? 'hourly' : 'daily')
+        : await weatherNowReply(provider, id, place, now);
+      return withLocationRevision(response, revision);
     } catch {
       return fail('config');
     }

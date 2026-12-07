@@ -247,6 +247,77 @@ test('current temperature, US AQI, and UV follow the latest sync with the same c
   assert.deepEqual(aqiPlaces, [first, second]);
 });
 
+test('only successful synced location and weather replies expose their assignment revision', async () => {
+  const header = 'X-AirM-Location-Revision';
+  const cachedId = '101010100';
+  const routes = [
+    '/daily/locate', `/daily/weatherNow?city_id=${cachedId}`,
+    ...['hourly', 'daily'].flatMap((period) => ['weather', 'aqi_us']
+      .map((metric) => `/daily/${period}Forecasts?city_id=${cachedId}&metric=${metric}`)),
+  ];
+  let synced = { ...assignment, source: 'sync', locationId: null, observedAt: device.updatedAt };
+  let reads = 0;
+  let failedUpstream = false;
+  const seen = [];
+  const handler = createDeviceHandler({
+    store: { ...store, getAssignment: async () => { reads++; return synced; } },
+    provider: {
+      getWeather: async (place) => {
+        if (failedUpstream) throw new Error('Provider unavailable');
+        seen.push(place);
+        return provider.getWeather();
+      },
+      getAirQuality: async (place) => {
+        seen.push(place);
+        return provider.getAirQuality();
+      },
+    },
+  });
+
+  for (const [revision, latitude, longitude] of [[1, 8.5, 9.7], [2, -22.91, -43.17]]) {
+    const point = { latitude, longitude, timezone: localLocation.timezone };
+    synced = { ...synced, revision, location: { ...localLocation, id: null, ...point } };
+    seen.length = 0;
+    for (const [index, path] of routes.entries()) {
+      const priorReads = reads;
+      const response = await handler(request(path));
+      const { data } = await responseBody(response);
+      assert.equal(response.headers.get(header), String(revision));
+      assert.equal(reads, priorReads + 1);
+      if (index === 0) {
+        assert.equal(data.city_id, 'ab_device_a');
+        assert.deepEqual(data.coordinate, { latitude: String(latitude), longitude: String(longitude) });
+      } else if (index === 1) {
+        assert.equal(data.city_id, cachedId);
+      }
+    }
+    assert.deepEqual(seen, Array(6).fill(point));
+  }
+
+  failedUpstream = true;
+  const upstreamError = await handler(request(routes[1]));
+  await responseBody(upstreamError, 502);
+  assert.equal(upstreamError.headers.get(header), null);
+  failedUpstream = false;
+  const authError = await handler(request(routes[0], { authorization: null }));
+  await responseBody(authError, 401);
+  assert.equal(authError.headers.get(header), null);
+
+  for (const revision of [0, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+    synced = { ...synced, revision };
+    const response = await handler(request(routes[0]));
+    await responseBody(response);
+    assert.equal(response.headers.get(header), null);
+  }
+
+  synced = assignment;
+  for (const path of routes) {
+    const response = await handler(request(path.replace(cachedId, localLocation.id)));
+    await responseBody(response);
+    assert.equal(response.headers.get(header), null);
+  }
+});
+
 test('devices without a synced assignment only resolve their own saved city IDs', async () => {
   for (const getAssignment of [store.getAssignment, async () => null]) {
     const handler = createDeviceHandler({ store: { ...store, getAssignment }, provider });
