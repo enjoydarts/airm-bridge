@@ -198,6 +198,55 @@ test('valid cached city IDs use only the authenticated device’s synced coordin
     Array(aliases.length * 2).fill(coordinates));
 });
 
+test('current temperature, US AQI, and UV follow the latest sync with the same cached city ID', async () => {
+  const first = { latitude: 27.7, longitude: 85.3, timezone: 'Asia/Kathmandu' };
+  const second = { latitude: -22.91, longitude: -43.17, timezone: 'America/Sao_Paulo' };
+  const readings = new Map([
+    ['27.7,85.3', { temperature: 10, aqi_us: 21, ultraviolet: 0 }],
+    ['-22.91,-43.17', { temperature: 28, aqi_us: 43, ultraviolet: 9 }],
+  ]);
+  const weatherPlaces = [];
+  const aqiPlaces = [];
+  let synced = {
+    ...assignment, source: 'sync', locationId: null, observedAt: device.updatedAt,
+    location: { ...localLocation, id: null, ...first },
+  };
+  const handler = createDeviceHandler({
+    store: {
+      ...store,
+      getAssignment: async (ownerId, deviceId) => ownerId === device.ownerId && deviceId === device.id ? synced : null,
+    },
+    provider: {
+      getWeather: async (place) => {
+        weatherPlaces.push(place);
+        const { temperature, ultraviolet } = readings.get(`${place.latitude},${place.longitude}`);
+        return { ...(await provider.getWeather()), data: { ...weather, current: { ...weather.current, temperature, ultraviolet } } };
+      },
+      getAirQuality: async (place) => {
+        aqiPlaces.push(place);
+        const { aqi_us: value } = readings.get(`${place.latitude},${place.longitude}`);
+        return { ...(await provider.getAirQuality()), data: { ...airQuality, current: { ...airQuality.current, value } } };
+      },
+    },
+  });
+  const cachedCity = '101010100';
+  const readCurrent = async () => {
+    const response = await handler(request(`/daily/weatherNow?city_id=${cachedCity}`));
+    assert.equal(response.headers.get('X-AirM-Freshness'), 'fresh');
+    const body = await responseBody(response);
+    assert.equal(body.code, 0);
+    assert.equal(body.data.city_id, cachedCity);
+    const { temperature, aqi_us, ultraviolet } = body.data.weather;
+    return { temperature, aqi_us, ultraviolet };
+  };
+
+  assert.deepEqual(await readCurrent(), readings.get('27.7,85.3'));
+  synced = { ...synced, revision: 2, location: { ...synced.location, ...second } };
+  assert.deepEqual(await readCurrent(), readings.get('-22.91,-43.17'));
+  assert.deepEqual(weatherPlaces, [first, second]);
+  assert.deepEqual(aqiPlaces, [first, second]);
+});
+
 test('devices without a synced assignment only resolve their own saved city IDs', async () => {
   for (const getAssignment of [store.getAssignment, async () => null]) {
     const handler = createDeviceHandler({ store: { ...store, getAssignment }, provider });
