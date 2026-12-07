@@ -154,4 +154,16 @@ expires_ms <same absolute milliseconds as permit>
 
 The trial allows one eligible `GET /daily/weatherNow` per process. Before activation and after that request is claimed, Qt handles requests through the original route. Forecast requests always use the original route in this variant. Removing or replacing `activate` during the alternate request cancels the reply. The existing permit deadline still limits the trial to at most 30 seconds. The marker starts no request, so the trial depends on the app issuing an eligible request before that deadline.
 
-The local ARM64 Qt 5.14.2 loopback test verified delegation before activation, one alternate current-weather request in the same process, cancellation on revocation, and rejection of mismatched or invalid deadlines. Timing on the physical device and native LCD display remain unverified for this variant.
+The local ARM64 Qt 5.14.2 loopback test verified delegation before activation, one alternate current-weather request in the same process, cancellation on revocation, and rejection of mismatched or invalid deadlines. An approved CGS2 trial verified the current temperature on the native LCD and recovery to stock operation.
+
+### Optional deferred weather and forecast trial
+
+Build the forecast-capable variant with the same approved stock SHA-256 and toolchain.
+
+```sh
+AIRM_DEVICE_STOCK_SHA256="$approved_stock_sha256" make -C device/hook live-deferred-device
+```
+
+The output is `build-output/device-live-deferred/libairm-device-live.so`. Use the same `permit`, `device`, and root-owned `activate` files and publication sequence described above. Qt follows the original route before activation. After activation, `/daily/weatherNow`, `/daily/hourlyForecasts`, and `/daily/dailyForecasts` are eligible while the permit remains valid. Repeated current-weather requests are eligible during the same window. Removing or replacing the activation marker cancels alternate replies still in progress.
+
+Verify delegation before activation, repeated current-weather requests, hourly and daily weather and AQI requests, and revocation or expiry with the synthetic ARM64 Qt client. The marker starts no request. Use the native controls during the approved window and correlate each displayed forecast with its matching request and response. Native forecast rendering and recovery with this profile still require an approved device trial.

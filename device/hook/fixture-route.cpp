@@ -248,7 +248,7 @@ QNetworkReply *QNetworkAccessManager::createRequest(
     }
 #elif defined(AIRM_DEVICE_LIVE)
     const QLatin1String path(airm_bridge::compatibilityPath(request.url()));
-#ifdef AIRM_DEVICE_DEFERRED_LIVE
+#ifdef AIRM_DEVICE_ONE_SHOT_LIVE
     const bool eligiblePath = path == "/daily/weatherNow";
 #else
     const bool eligiblePath = path == "/daily/weatherNow"
@@ -258,7 +258,7 @@ QNetworkReply *QNetworkAccessManager::createRequest(
         try {
             if (const auto credentials = airm_bridge::deviceLiveCredentials()) {
                 if (const auto routed = airm_bridge::makeLiveWeatherRequest(request, *credentials)) {
-#ifdef AIRM_DEVICE_DEFERRED_LIVE
+#ifdef AIRM_DEVICE_ONE_SHOT_LIVE
                     if (!airm_bridge::claimDeviceLiveTrialRequest()) return original(this, operation, request, outgoingData);
 #endif
                     return new FixtureReply(this, request, routed->request, routed->sourceCity);

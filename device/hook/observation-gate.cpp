@@ -94,6 +94,8 @@ struct Session {
     LiveDevice credentials;
 #ifdef AIRM_DEVICE_DEFERRED_LIVE
     std::optional<Fd> activation{};
+#endif
+#ifdef AIRM_DEVICE_ONE_SHOT_LIVE
     bool claimed = false;
 #endif
 #elif defined(AIRM_DEVICE_FIXTURE)
@@ -270,8 +272,10 @@ std::optional<LiveDevice> deviceLiveCredentials()
 #endif
     const auto &session = activeSession();
     if (!session) return std::nullopt;
-#ifdef AIRM_DEVICE_DEFERRED_LIVE
+#ifdef AIRM_DEVICE_ONE_SHOT_LIVE
     if (session->claimed) return std::nullopt;
+#endif
+#ifdef AIRM_DEVICE_DEFERRED_LIVE
     if (!session->activation) {
         const auto expected = "airm-bridge-live-activation-v1\npid " + QByteArray::number(getpid())
             + "\nexpires_ms " + QByteArray::number(session->expires) + '\n';
@@ -287,14 +291,17 @@ std::optional<LiveDevice> deviceLiveCredentials()
 bool deviceLiveActive()
 {
     const std::lock_guard<std::mutex> guard(sessionLock);
-#ifdef AIRM_DEVICE_DEFERRED_LIVE
+#if defined(AIRM_DEVICE_ONE_SHOT_LIVE)
     const auto &session = activeSession();
     return session && session->activation && session->claimed;
+#elif defined(AIRM_DEVICE_DEFERRED_LIVE)
+    const auto &session = activeSession();
+    return session && session->activation;
 #else
     return activeSession() != nullptr;
 #endif
 }
-#ifdef AIRM_DEVICE_DEFERRED_LIVE
+#ifdef AIRM_DEVICE_ONE_SHOT_LIVE
 bool claimDeviceLiveTrialRequest()
 {
     const std::lock_guard<std::mutex> guard(sessionLock);
