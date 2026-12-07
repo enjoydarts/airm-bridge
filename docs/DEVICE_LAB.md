@@ -135,3 +135,23 @@ The route handles HTTPS GET requests to the Qingping origin `https://qing.clearg
 The alternate request uses the platform trust store, verifies the server certificate and hostname, requires TLS 1.2 or later, and leaves redirects unfollowed. Vendor authentication, cookies, client certificates, and the original city ID stay off the alternate request. Inactive permits and ineligible requests use the original Qt path. The route checks authorization before starting the alternate request and before releasing its reply. An alternate request has a four-second timeout. TLS, network, response validation, and authorization failures are delivered to the caller as Qt errors. Check that removing or replacing the permit or credential revokes the route.
 
 Run synthetic checks for request selection, fixed-city substitution, credential isolation, and rejection of invalid TLS and revoked permits. Verify the ELF and its dependencies with `device/scripts/verify-abi.py` in the build container, then confirm loader resolution on the approved target. A separately approved temporary device trial must verify native display, cache behavior, and recovery. Production enablement follows the separate [production gate](DEPLOYMENT.md#production-gate).
+
+### Optional deferred current-weather trial
+
+Build the single-request trial variant with the same approved stock SHA-256 and toolchain.
+
+```sh
+AIRM_DEVICE_STOCK_SHA256="$approved_stock_sha256" make -C device/hook live-trial-device
+```
+
+The output is `build-output/device-live-trial/libairm-device-live.so`. Install the existing `permit` and `device` files before launching the approved process. Once its identity is verified, atomically publish a root-owned regular `activate` file with mode `0600` and a single link in the same private tmpfs directory. Use the same PID and exactly the same absolute `CLOCK_BOOTTIME` deadline as the permit. End each line with a newline.
+
+```text
+airm-bridge-live-activation-v1
+pid <approved process ID>
+expires_ms <same absolute milliseconds as permit>
+```
+
+The trial allows one eligible `GET /daily/weatherNow` per process. Before activation and after that request is claimed, Qt handles requests through the original route. Forecast requests always use the original route in this variant. Removing or replacing `activate` during the alternate request cancels the reply. The existing permit deadline still limits the trial to at most 30 seconds. The marker starts no request, so the trial depends on the app issuing an eligible request before that deadline.
+
+The local ARM64 Qt 5.14.2 loopback test verified delegation before activation, one alternate current-weather request in the same process, cancellation on revocation, and rejection of mismatched or invalid deadlines. Timing on the physical device and native LCD display remain unverified for this variant.

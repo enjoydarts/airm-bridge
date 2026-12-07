@@ -41,6 +41,9 @@ constexpr char expectedDigest[] = AIRM_DEVICE_STOCK_SHA256;
 static_assert(sizeof(expectedDigest) == 65, "Use a 64-character stock SHA-256");
 constexpr int fileFlags = O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW;
 constexpr quint64 maximumWindowMs = 30000;
+#ifdef AIRM_DEVICE_DEFERRED_LIVE
+constexpr char activationName[] = "activate";
+#endif
 #if defined(AIRM_DEVICE_LIVE)
 constexpr char permitKind[] = "airm-bridge-live-weather-v1";
 constexpr char payloadName[] = "device";
@@ -89,6 +92,10 @@ struct Session {
     quint64 expires;
 #if defined(AIRM_DEVICE_LIVE)
     LiveDevice credentials;
+#ifdef AIRM_DEVICE_DEFERRED_LIVE
+    std::optional<Fd> activation{};
+    bool claimed = false;
+#endif
 #elif defined(AIRM_DEVICE_FIXTURE)
     StagingFixture fixture;
 #else
@@ -171,9 +178,17 @@ bool liveFilesStillNamed(const Session &session)
 {
     const Fd directory(open(AIRM_OBSERVE_DIRECTORY, O_RDONLY | O_DIRECTORY | fileFlags));
     struct stat status{};
-    return fstat(directory.get(), &status) == 0 && status.st_uid == 0 && (status.st_mode & 07777) == 0700
+    const bool permitAndDevice = fstat(directory.get(), &status) == 0 && status.st_uid == 0
+        && (status.st_mode & 07777) == 0700
         && sameNamedFile(directory, "permit", session.permit)
         && sameNamedFile(directory, payloadName, session.payload);
+#ifdef AIRM_DEVICE_DEFERRED_LIVE
+    return permitAndDevice && (!session.activation ||
+        (privateFile(*session.activation, session.filesystem, false)
+         && sameNamedFile(directory, activationName, *session.activation)));
+#else
+    return permitAndDevice;
+#endif
 }
 #endif
 
@@ -248,15 +263,47 @@ std::unique_ptr<Session> &activeSession()
 std::optional<LiveDevice> deviceLiveCredentials()
 {
     const std::lock_guard<std::mutex> guard(sessionLock);
-    if (const auto &session = activeSession()) return session->credentials;
-    return std::nullopt;
+#ifdef AIRM_DEVICE_DEFERRED_LIVE
+    const Fd directory(open(AIRM_OBSERVE_DIRECTORY, O_RDONLY | O_DIRECTORY | fileFlags));
+    Fd activation(openat(directory.get(), activationName, O_RDONLY | fileFlags));
+    if (activation.get() < 0) return std::nullopt;
+#endif
+    const auto &session = activeSession();
+    if (!session) return std::nullopt;
+#ifdef AIRM_DEVICE_DEFERRED_LIVE
+    if (session->claimed) return std::nullopt;
+    if (!session->activation) {
+        const auto expected = "airm-bridge-live-activation-v1\npid " + QByteArray::number(getpid())
+            + "\nexpires_ms " + QByteArray::number(session->expires) + '\n';
+        if (!privateFile(activation, session->filesystem, false)
+            || !sameNamedFile(directory, activationName, activation)
+            || readBounded(activation, 160) != expected) return std::nullopt;
+        session->activation.emplace(std::move(activation));
+    }
+#endif
+    return session->credentials;
 }
 
 bool deviceLiveActive()
 {
     const std::lock_guard<std::mutex> guard(sessionLock);
+#ifdef AIRM_DEVICE_DEFERRED_LIVE
+    const auto &session = activeSession();
+    return session && session->activation && session->claimed;
+#else
     return activeSession() != nullptr;
+#endif
 }
+#ifdef AIRM_DEVICE_DEFERRED_LIVE
+bool claimDeviceLiveTrialRequest()
+{
+    const std::lock_guard<std::mutex> guard(sessionLock);
+    const auto &session = activeSession();
+    if (!session || !session->activation || session->claimed) return false;
+    session->claimed = true;
+    return true;
+}
+#endif
 #elif defined(AIRM_DEVICE_FIXTURE)
 std::optional<StagingFixture> deviceFixture()
 {
