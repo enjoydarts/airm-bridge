@@ -11,14 +11,14 @@
 namespace airm_bridge {
 namespace {
 
-std::optional<QNetworkRequest> fixtureRequest(
-    const QNetworkRequest &source, const QUrl &origin, const QByteArray &fixtureToken, bool staging)
-{
-    const auto url = source.url();
-    const auto allowedPath = compatibilityPath(url);
-    if (!allowedPath || !fixtureTokenValid(fixtureToken)) return std::nullopt;
+struct CompatibilityQuery {
+    QList<QByteArray> fields;
+    QString sourceCity;
+};
 
-    const auto path = QLatin1String(allowedPath);
+std::optional<CompatibilityQuery> compatibilityQuery(
+    const QUrl &url, const QString &path, const QString &replacementCity, bool syntheticSearch)
+{
     QStringList keys;
     if (path == "/daily/searchCity") {
         keys = QStringList{"name"};
@@ -32,7 +32,7 @@ std::optional<QNetworkRequest> fixtureRequest(
     const auto items = sourceQuery.queryItems(QUrl::FullyEncoded);
     if (items.size() != keys.size()) return std::nullopt;
 
-    QList<QByteArray> query;
+    CompatibilityQuery query;
     for (const auto &key : keys) {
         const auto values = sourceQuery.allQueryItemValues(key, QUrl::FullyEncoded);
         if (values.size() != 1) return std::nullopt;
@@ -42,7 +42,8 @@ std::optional<QNetworkRequest> fixtureRequest(
         if (key == "city_id") {
             static const QRegularExpression cityId(QStringLiteral("\\A[A-Za-z0-9_-]{1,128}\\z"));
             if (!cityId.match(value).hasMatch()) return std::nullopt;
-            if (staging) value = QStringLiteral("test_bridgeville");
+            query.sourceCity = value;
+            if (!replacementCity.isEmpty()) value = replacementCity;
         } else if (key == "metric") {
             if (value != "weather" && value != "aqi_us") return std::nullopt;
         } else {
@@ -51,21 +52,26 @@ std::optional<QNetworkRequest> fixtureRequest(
             if (value.isEmpty() || value.size() > 128 || forbidden.match(value).hasMatch()) {
                 return std::nullopt;
             }
-            if (staging) value = QStringLiteral("Riverton");
+            if (syntheticSearch) value = QStringLiteral("Riverton");
         }
-        query.append(key.toLatin1() + '=' + QUrl::toPercentEncoding(value));
+        query.fields.append(key.toLatin1() + '=' + QUrl::toPercentEncoding(value));
     }
+    return query;
+}
 
+QNetworkRequest isolatedRequest(const QUrl &origin, const QString &path,
+                                const QList<QByteArray> &query, const QByteArray &token)
+{
     QUrl destination(origin);
     destination.setPath(path);
     if (!query.isEmpty()) {
-        QByteArray encodedQuery = query.takeFirst();
-        for (const auto &item : query) encodedQuery += '&' + item;
+        QByteArray encodedQuery = query.first();
+        for (auto item = query.cbegin() + 1; item != query.cend(); ++item) encodedQuery += '&' + *item;
         destination.setQuery(QString::fromLatin1(encodedQuery), QUrl::StrictMode);
     }
 
     QNetworkRequest request(destination);
-    request.setRawHeader("Authorization", "Bearer " + fixtureToken);
+    request.setRawHeader("Authorization", "Bearer " + token);
     request.setAttribute(QNetworkRequest::CookieLoadControlAttribute, QNetworkRequest::Manual);
     request.setAttribute(QNetworkRequest::CookieSaveControlAttribute, QNetworkRequest::Manual);
     request.setAttribute(QNetworkRequest::AuthenticationReuseAttribute, QNetworkRequest::Manual);
@@ -78,6 +84,25 @@ std::optional<QNetworkRequest> fixtureRequest(
     tls.setPrivateKey(QSslKey());
     request.setSslConfiguration(tls);
     return request;
+}
+
+std::optional<QNetworkRequest> fixtureRequest(
+    const QNetworkRequest &source, const QUrl &origin, const QByteArray &fixtureToken, bool staging)
+{
+    const auto url = source.url();
+    const auto allowedPath = compatibilityPath(url);
+    if (!allowedPath || !fixtureTokenValid(fixtureToken)) return std::nullopt;
+    const auto path = QLatin1String(allowedPath);
+    const auto query = compatibilityQuery(url, path, staging ? QStringLiteral("test_bridgeville") : QString{}, staging);
+    if (!query) return std::nullopt;
+    return isolatedRequest(origin, path, query->fields, fixtureToken);
+}
+
+bool liveDeviceOrigin(const QString &origin)
+{
+    static const QRegularExpression staging(QStringLiteral(
+        "\\Ahttps://airm-bridge-device-staging\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.workers\\.dev\\z"));
+    return origin == QStringLiteral("https://api.airm-bridge.com") || staging.match(origin).hasMatch();
 }
 
 }
@@ -112,6 +137,31 @@ std::optional<QNetworkRequest> makeStagingCurrentWeatherRequest(
         return std::nullopt;
     }
     return makeStagingFixtureRequest(source, staging);
+}
+
+std::optional<LiveDevice> parseLiveDeviceCredential(const QByteArray &payload)
+{
+    if (payload.size() > 256) return std::nullopt;
+    const auto lines = payload.split('\n');
+    if (lines.size() != 3 || !lines.last().isEmpty() || !fixtureTokenValid(lines.at(1))) return std::nullopt;
+    const auto origin = QString::fromLatin1(lines.first());
+    if (!liveDeviceOrigin(origin)) return std::nullopt;
+    return LiveDevice{QUrl(origin, QUrl::StrictMode), lines.at(1)};
+}
+
+std::optional<LiveWeatherRequest> makeLiveWeatherRequest(const QNetworkRequest &source, const LiveDevice &device)
+{
+    const auto url = source.url();
+    const auto allowedPath = compatibilityPath(url);
+    if (!allowedPath || !device.origin.isValid() || !liveDeviceOrigin(device.origin.toString(QUrl::FullyEncoded)) ||
+            !fixtureTokenValid(device.token)) return std::nullopt;
+    const QString path = QLatin1String(allowedPath);
+    if (path != "/daily/weatherNow" && path != "/daily/hourlyForecasts" && path != "/daily/dailyForecasts") {
+        return std::nullopt;
+    }
+    const auto query = compatibilityQuery(url, path, QStringLiteral("current"), false);
+    if (!query) return std::nullopt;
+    return LiveWeatherRequest{isolatedRequest(device.origin, path, query->fields, device.token), query->sourceCity};
 }
 
 }

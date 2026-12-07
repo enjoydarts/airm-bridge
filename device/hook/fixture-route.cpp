@@ -1,7 +1,7 @@
 #include "routing.h"
 #include "compatibility-path.h"
 #include "staging-fixture.h"
-#ifdef AIRM_DEVICE_FIXTURE
+#if defined(AIRM_DEVICE_FIXTURE) || defined(AIRM_DEVICE_LIVE)
 #include "observation-gate.h"
 #include <exception>
 #endif
@@ -18,6 +18,7 @@
 #include <cstring>
 #include <dlfcn.h>
 #include <memory>
+#include <utility>
 
 namespace {
 
@@ -26,8 +27,9 @@ constexpr int timeoutMs = 4000;
 
 class FixtureReply final : public QNetworkReply {
 public:
-    FixtureReply(QNetworkAccessManager *owner, QNetworkRequest source, std::optional<QNetworkRequest> destination)
-        : QNetworkReply(owner)
+    FixtureReply(QNetworkAccessManager *owner, QNetworkRequest source, std::optional<QNetworkRequest> destination,
+                 QString sourceCity = {})
+        : QNetworkReply(owner), sourceCity_(std::move(sourceCity))
     {
         if (owner->autoDeleteReplies()
             && source.attribute(QNetworkRequest::AutoDeleteReplyOnFinishAttribute).isNull()) {
@@ -71,7 +73,12 @@ private:
     void start(const QNetworkRequest &request)
     {
         if (isFinished()) return;
-#ifdef AIRM_DEVICE_FIXTURE
+#if defined(AIRM_DEVICE_LIVE)
+        if (!airm_bridge::deviceLiveActive()) {
+            fail(OperationCanceledError);
+            return;
+        }
+#elif defined(AIRM_DEVICE_FIXTURE)
         if (!airm_bridge::deviceFixtureActive()) {
             fail(OperationCanceledError);
             return;
@@ -102,7 +109,12 @@ private:
     void complete()
     {
         if (isFinished()) return;
-#ifdef AIRM_DEVICE_FIXTURE
+#if defined(AIRM_DEVICE_LIVE)
+        if (!airm_bridge::deviceLiveActive()) {
+            fail(OperationCanceledError);
+            return;
+        }
+#elif defined(AIRM_DEVICE_FIXTURE)
         if (!airm_bridge::deviceFixtureActive()) {
             fail(OperationCanceledError);
             return;
@@ -132,6 +144,16 @@ private:
             fail(ProtocolFailure);
             return;
         }
+#ifdef AIRM_DEVICE_LIVE
+        if (!forecast && !restoreSourceCity(document)) {
+            fail(ProtocolFailure);
+            return;
+        }
+        if (!airm_bridge::deviceLiveActive()) {
+            fail(OperationCanceledError);
+            return;
+        }
+#endif
 #ifdef AIRM_DEVICE_FIXTURE
         const auto weather = data.toObject().value("weather").toObject();
         if (data.toObject().value("city_id") != "test_bridgeville"
@@ -158,6 +180,25 @@ private:
         if (self) emit finished();
     }
 
+#ifdef AIRM_DEVICE_LIVE
+    bool restoreSourceCity(QJsonObject document)
+    {
+        auto data = document.value("data").toObject();
+        const auto weather = data.value("weather").toObject();
+        const auto temperature = weather.value("temperature");
+        const auto published = weather.value("pub_time");
+        const auto sky = weather.value("skycon");
+        if (sourceCity_.isEmpty() || data.value("city_id") != "current" || !data.value("city").isObject()
+            || !(temperature.isDouble() || temperature.isNull()) || !(published.isDouble() || published.isNull())
+            || !(sky.isString() || sky.isNull())) return false;
+
+        data.insert(QStringLiteral("city_id"), sourceCity_);
+        document.insert(QStringLiteral("data"), data);
+        body_ = QJsonDocument(document).toJson(QJsonDocument::Compact);
+        return body_.size() <= maxBody;
+    }
+#endif
+
     void fail(NetworkError code)
     {
         if (isFinished()) return;
@@ -172,6 +213,7 @@ private:
 
     std::unique_ptr<QNetworkAccessManager> transport_;
     QNetworkReply *upstream_ = nullptr;
+    const QString sourceCity_;
     QByteArray body_;
     qint64 offset_ = 0;
     bool encrypted_ = false;
@@ -179,7 +221,7 @@ private:
 
 }
 
-#ifndef AIRM_DEVICE_FIXTURE
+#if !defined(AIRM_DEVICE_FIXTURE) && !defined(AIRM_DEVICE_LIVE)
 extern "C" void airm_bridge_fixture_route_staging_v1() {}
 #endif
 
@@ -202,6 +244,20 @@ QNetworkReply *QNetworkAccessManager::createRequest(
             }
         } catch (const std::exception &) {
             // If local trial setup fails, give Qt the original request.
+        }
+    }
+#elif defined(AIRM_DEVICE_LIVE)
+    const QLatin1String path(airm_bridge::compatibilityPath(request.url()));
+    if (operation == GetOperation && !outgoingData && (path == "/daily/weatherNow"
+            || path == "/daily/hourlyForecasts" || path == "/daily/dailyForecasts")) {
+        try {
+            if (const auto credentials = airm_bridge::deviceLiveCredentials()) {
+                if (const auto routed = airm_bridge::makeLiveWeatherRequest(request, *credentials)) {
+                    return new FixtureReply(this, request, routed->request, routed->sourceCity);
+                }
+            }
+        } catch (const std::exception &) {
+            // If local setup fails, give Qt the original request.
         }
     }
 #else

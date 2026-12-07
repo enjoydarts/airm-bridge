@@ -110,3 +110,28 @@ The build writes `build-output/device-fixture/libairm-device-fixture.so` with mo
 The trial forwards only `GET /daily/weatherNow` with one valid city ID on the exact Qingping weather origin. It constructs a new request with the fixed synthetic city ID `test_bridgeville` and the independent bearer. Qt handles other requests with their original transport. The permit and credential must still be present with the original permissions when a trial request starts and when the reply completes. The library clears its dedicated preload value from the app's process environment.
 
 The synthetic test maps both names to loopback inside a network-disabled container. It tests delegation, isolation of vendor headers, the fixed query, TLS errors, and revocation during a request. App rendering and cache isolation on the owner device require separate verification.
+
+## Live weather route trial
+
+Build the separate opt-in library in the ARM64 Qt 5.14.2 toolchain with the privately approved stock SHA-256.
+
+```sh
+AIRM_DEVICE_STOCK_SHA256="$approved_stock_sha256" make -C device/hook live-device
+```
+
+The `libairm-device-live.so` build requires the pinned stock executable on CGS2 firmware `4.5.6_0175`. An approved trial uses the root-owned `0700` tmpfs directory `/tmp/airm-bridge-live-weather`. Its `permit` and `device` files are root-owned regular files with mode `0600`. The permit names one process and expires within 30 seconds on `CLOCK_BOOTTIME`. Terminate every line with a newline.
+
+```text
+airm-bridge-live-weather-v1
+model CGS2
+pid <approved process ID>
+expires_ms <absolute milliseconds on CLOCK_BOOTTIME>
+```
+
+The `device` file has the exact origin on the first line and the independent registered-device bearer as 64 lowercase hexadecimal characters on the second. Accepted origins are `https://airm-bridge-device-staging.<subdomain>.workers.dev` and `https://api.airm-bridge.com`. Use a staging registration with a synchronized synthetic location for validation. Keep the bearer in the protected file and install both files before the first eligible request in the approved process.
+
+The route handles HTTPS GET requests to the Qingping origin `https://qing.cleargrass.com` for `/daily/weatherNow`, `/daily/hourlyForecasts`, and `/daily/dailyForecasts`. It validates one `city_id` and, for forecasts, one `metric` of `weather` or `aqi_us`. The new request sends `city_id=current` with the independent bearer. The authenticated device's latest synchronized location supplies the forecast. The current-weather reply restores the original city ID locally for the stock caller. Location lookup, settings, and other traffic continue through the original Qt path. [Device API](API.md)
+
+The alternate request uses the platform trust store, verifies the server certificate and hostname, requires TLS 1.2 or later, and leaves redirects unfollowed. Vendor authentication, cookies, client certificates, and the original city ID stay off the alternate request. Inactive permits and ineligible requests use the original Qt path. The route checks authorization before starting the alternate request and before releasing its reply. An alternate request has a four-second timeout. TLS, network, response validation, and authorization failures are delivered to the caller as Qt errors. Check that removing or replacing the permit or credential revokes the route.
+
+Run synthetic checks for request selection, fixed-city substitution, credential isolation, and rejection of invalid TLS and revoked permits. Verify the ELF and its dependencies with `device/scripts/verify-abi.py` in the build container, then confirm loader resolution on the approved target. A separately approved temporary device trial must verify native display, cache behavior, and recovery. Production enablement follows the separate [production gate](DEPLOYMENT.md#production-gate).

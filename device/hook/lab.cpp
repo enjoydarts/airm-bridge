@@ -87,6 +87,70 @@ bool currentWeatherStagingChecks()
                    "The device display trial requires GET");
 }
 
+bool liveWeatherRoutingChecks()
+{
+    const QByteArray liveToken(64, 'b');
+    const QByteArray staging("https://airm-bridge-device-staging.fixture.workers.dev");
+    const QByteArray production("https://api.airm-bridge.com");
+    const QString sourceOrigin = QStringLiteral("https://qing.cleargrass.com");
+    const auto stagingDevice = airm_bridge::parseLiveDeviceCredential(staging + '\n' + liveToken + '\n');
+    const auto productionDevice = airm_bridge::parseLiveDeviceCredential(production + '\n' + liveToken + '\n');
+    if (!require(stagingDevice && productionDevice && stagingDevice->origin == QUrl(QString::fromLatin1(staging))
+                 && productionDevice->origin == QUrl(QString::fromLatin1(production)),
+                 "Both exact hosted live origins must accept the independent credential"))
+        return false;
+
+    const struct {
+        const char *path;
+        const char *sourceQuery;
+        const char *destinationQuery;
+    } cases[] = {
+        {"/daily/weatherNow", "city_id=mock-source-city", "city_id=current"},
+        {"/daily/hourlyForecasts", "metric=weather&city_id=mock-source-city", "city_id=current&metric=weather"},
+        {"/daily/dailyForecasts", "city_id=mock-source-city&metric=aqi_us", "city_id=current&metric=aqi_us"},
+    };
+    for (const auto &device : {*stagingDevice, *productionDevice}) {
+        for (const auto &entry : cases) {
+            const auto url = QUrl(sourceOrigin + QLatin1String(entry.path) + '?' + QLatin1String(entry.sourceQuery));
+            const auto original = sample(url);
+            const auto route = airm_bridge::makeLiveWeatherRequest(original, device);
+            if (!require(route && route->sourceCity == "mock-source-city", "The source city must remain available locally"))
+                return false;
+            const auto &outbound = route->request;
+            const auto ssl = outbound.sslConfiguration();
+            if (!require(outbound.url().adjusted(QUrl::RemovePath | QUrl::RemoveQuery) == device.origin
+                    && outbound.url().path() == entry.path
+                    && outbound.url().query(QUrl::FullyEncoded) == entry.destinationQuery
+                    && outbound.rawHeaderList() == QList<QByteArray>{"Authorization"}
+                    && outbound.rawHeader("Authorization") == "Bearer " + liveToken
+                    && ssl.peerVerifyMode() == QSslSocket::VerifyPeer && ssl.protocol() == QSsl::TlsV1_2OrLater
+                    && ssl.localCertificateChain().isEmpty() && ssl.privateKey().isNull()
+                    && outbound.attribute(QNetworkRequest::CookieLoadControlAttribute).toInt() == QNetworkRequest::Manual
+                    && outbound.attribute(QNetworkRequest::CookieSaveControlAttribute).toInt() == QNetworkRequest::Manual
+                    && outbound.attribute(QNetworkRequest::AuthenticationReuseAttribute).toInt() == QNetworkRequest::Manual
+                    && outbound.attribute(QNetworkRequest::RedirectPolicyAttribute).toInt() == QNetworkRequest::ManualRedirectPolicy
+                    && original.url() == url && original.rawHeader("Authorization") == "Bearer mock-source-authorization",
+                    "The live request must send only the fixed city and independent credentials over verified TLS")) return false;
+        }
+    }
+
+    for (const auto path : {"/daily/locate", "/daily/searchCity?name=synthetic", "/daily/now",
+             "/daily/weatherNow?city_id=first&city_id=second", "/daily/weatherNow?city_id=invalid%20city",
+             "/daily/weatherNow?city_id=valid&metric=weather", "/daily/hourlyForecasts?city_id=valid&metric=aqi",
+             "/daily/dailyForecasts?city_id=valid"}) {
+        if (!require(!airm_bridge::makeLiveWeatherRequest(sample(QUrl(sourceOrigin + QLatin1String(path))), *stagingDevice),
+                     "Ineligible path or query must stay outside live routing")) return false;
+    }
+    const auto valid = sample(QUrl(sourceOrigin + QStringLiteral("/daily/weatherNow?city_id=valid")));
+    return require(!airm_bridge::parseLiveDeviceCredential(production + "/\n" + liveToken + '\n')
+        && !airm_bridge::parseLiveDeviceCredential(production + '\n' + liveToken)
+        && !airm_bridge::parseLiveDeviceCredential(staging + '\n' + QByteArray(64, 'B') + '\n')
+        && !airm_bridge::parseLiveDeviceCredential("https://airm-bridge-fixtures-staging.fixture.workers.dev\n" + liveToken + '\n')
+        && !airm_bridge::makeLiveWeatherRequest(valid, {QUrl("https://api.airm-bridge.com.example"), liveToken})
+        && !airm_bridge::makeLiveWeatherRequest(sample(QUrl("https://qing.cleargrass.com:444/daily/weatherNow?city_id=valid")), *stagingDevice),
+        "Invalid live origins or credentials must be refused");
+}
+
 bool routingChecks(const QUrl &origin)
 {
     static const char *accepted[] = {
@@ -392,7 +456,7 @@ int main(int argc, char **argv)
     auto config = QSslConfiguration::defaultConfiguration();
     config.setCaCertificates(ca);
     QSslConfiguration::setDefaultConfiguration(config);
-    if (!routingChecks(origin)) return 1;
+    if (!routingChecks(origin) || !liveWeatherRoutingChecks()) return 1;
 
     if (isolated) fixtureOrigin = &origin;
     if (isFixtureSuite) {

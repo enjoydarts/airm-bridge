@@ -2,7 +2,7 @@ CXXFLAGS += -std=c++17 -O2 -Wall -Wextra -Werror -fPIC
 QT_CFLAGS := $(shell pkg-config --cflags Qt5Network)
 QT_LIBS := $(shell pkg-config --libs Qt5Network)
 
-.PHONY: all observe-device fixture-device
+.PHONY: all observe-device fixture-device live-device
 export AIRM_DEVICE_STOCK_SHA256
 all: airm-lab airm-unmarked airm-staging-tls libairm-observe.so libairm-fixture-route.so
 
@@ -24,10 +24,13 @@ observe-device: observe.cpp observation-gate.cpp observation-gate.h observe.map 
 
 fixture-device: DEVICE_OUTPUT = device-fixture/libairm-device-fixture.so
 fixture-device: DEVICE_PROFILE = -DAIRM_DEVICE_FIXTURE -Wl,--version-script=fixture-route.map
-fixture-device: fixture-route.cpp fixture-route.map observation-gate.cpp observation-gate.h routing.cpp routing.h compatibility-path.cpp compatibility-path.h staging-fixture.cpp staging-fixture.h
+fixture-device live-device: fixture-route.cpp fixture-route.map observation-gate.cpp observation-gate.h routing.cpp routing.h compatibility-path.cpp compatibility-path.h staging-fixture.cpp staging-fixture.h
+
+live-device: DEVICE_OUTPUT = device-live/libairm-device-live.so
+live-device: DEVICE_PROFILE = -DAIRM_DEVICE_LIVE -Wl,--version-script=fixture-route.map
 
 # The version script records the link output's basename in the ELF.
-observe-device fixture-device:
+observe-device fixture-device live-device:
 	@case "$$AIRM_DEVICE_STOCK_SHA256" in ''|*[!0-9a-f]*) printf '%s\n' 'Supply the approved lowercase stock SHA-256' >&2; exit 1;; esac; \
 	 test "$${#AIRM_DEVICE_STOCK_SHA256}" -eq 64 || { printf '%s\n' 'Supply all 64 SHA-256 characters' >&2; exit 1; }; \
 	 umask 077; output=../../build-output/$(dir $(DEVICE_OUTPUT)); mkdir -p "$$output" || exit 1; \
