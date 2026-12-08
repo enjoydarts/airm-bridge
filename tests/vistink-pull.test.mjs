@@ -3,7 +3,9 @@ import { randomBytes } from 'node:crypto';
 import { after, before, test } from 'node:test';
 import { Miniflare } from 'miniflare';
 import edgeWorker from '../apps/api/edge-worker.ts';
+import { createDeviceHandler } from '../apps/api/live-device.ts';
 import { createD1Store } from '../apps/api/storage/index.ts';
+import { createLocationRollout, runLocationRollout } from '../device/scripts/release/location-rollout.ts';
 import { applyD1Migrations } from './helpers/d1.mjs';
 
 const vistinkOrigin = 'https://vistink-worker-test.invalid';
@@ -50,8 +52,9 @@ async function fixture() {
   };
 }
 
-test('the scheduled handler imports and idempotently reuses an independently read location', async (t) => {
-  const { device, env } = await fixture();
+test('the scheduled handler imports an independently read location and rolls out a new revision once', async (t) => {
+  const { device, deviceToken, env } = await fixture();
+  let observation = currentLocation;
   const fetches = t.mock.method(globalThis, 'fetch', async (url, init) => {
     assert.equal(String(url), vistinkOrigin + '/v1/location');
     assert.equal(init.method, 'GET');
@@ -61,7 +64,7 @@ test('the scheduled handler imports and idempotently reuses an independently rea
     assert.ok(headers.get('Authorization') === 'Bearer ' + vistinkReadToken);
     assert.equal(headers.has('Cookie'), false);
     assert.equal(init.body, undefined);
-    return Response.json(currentLocation);
+    return Response.json(observation);
   });
 
   await edgeWorker.scheduled(controller, env);
@@ -76,7 +79,59 @@ test('the scheduled handler imports and idempotently reuses an independently rea
   });
   await edgeWorker.scheduled(controller, env);
   assert.deepEqual(await store.getLocationState(ownerId, device.id), first);
-  assert.equal(fetches.mock.callCount(), 2);
+
+  const later = (seconds) => new Date(Date.parse(currentLocation.observedAt) + seconds * 1000).toISOString();
+  observation = { ...currentLocation, observedAt: later(1) };
+  await edgeWorker.scheduled(controller, env);
+  const same = await store.getLocationState(ownerId, device.id);
+  assert.deepEqual(same, { ...first, assignment: { ...first.assignment, observedAt: observation.observedAt } });
+
+  const handleDevice = createDeviceHandler({ store, provider: {
+    async getWeather() { return { freshness: 'fresh', data: { current: null, daily: [] } }; },
+    async getAirQuality() { return { freshness: 'fresh', data: { current: null } }; },
+  } });
+  const readRevision = async (route) => {
+    const response = await handleDevice(new Request('https://device.fixture.invalid' + route, {
+      headers: { Authorization: 'Bearer ' + deviceToken },
+    }));
+    assert.equal(response.status, 200);
+    const revision = response.headers.get('X-AirM-Location-Revision');
+    assert.match(revision ?? '', /^[1-9]\d*$/u);
+    const parsed = Number(revision);
+    assert.ok(Number.isSafeInteger(parsed));
+    return parsed;
+  };
+  let checkpoint = createLocationRollout(first.revision);
+  const launches = [];
+  const poll = async () => {
+    const locationRevision = await readRevision('/daily/locate');
+    const weatherRevision = await readRevision('/daily/weatherNow?city_id=current');
+    return runLocationRollout(checkpoint, { locationRevision, weatherRevision }, {
+      persist: (expected, next) => {
+        assert.equal(checkpoint, expected);
+        checkpoint = next;
+      },
+      launch: (revision) => {
+        launches.push(revision);
+        return 'applied';
+      },
+    });
+  };
+  await poll();
+  assert.deepEqual(launches, []);
+
+  observation = { ...observation, longitude: 2.346, observedAt: later(2) };
+  await edgeWorker.scheduled(controller, env);
+  const moved = await store.getLocationState(ownerId, device.id);
+  assert.equal(moved.revision, first.revision + 1);
+  assert.equal(moved.assignment?.observedAt, observation.observedAt);
+  assert.equal(moved.assignment?.location.latitude, currentLocation.latitude);
+  assert.equal(moved.assignment?.location.longitude, observation.longitude);
+  await poll();
+  await poll();
+  assert.deepEqual(launches, [moved.revision]);
+  assert.deepEqual(checkpoint, createLocationRollout(moved.revision));
+  assert.equal(fetches.mock.callCount(), 4);
 });
 
 test('disabled, invalid, wrong-owner and revoked targets make no source request', async (t) => {
