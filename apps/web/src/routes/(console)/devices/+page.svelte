@@ -108,6 +108,7 @@
       <div class="grid-two">
         {#each devices as device (device.id)}
           {@const details = previews[device.id]}
+          {@const timeZone = details?.assignment?.location.timezone}
           <article class="panel stack">
             <div class="section-head">
               <h3><a class="inline-link" href="/devices/{encodeURIComponent(device.id)}">{device.label}</a></h3>
@@ -120,11 +121,11 @@
               {/if}
             </div>
             <dl class="rows">
-              <div><dt>{t('Last seen', '最終アクセス')}</dt><dd>{formatTime(device.lastSeenAt, language()) ?? t('No access recorded', 'アクセス記録なし')}</dd></div>
+              <div><dt>{t('Last seen', '最終アクセス')}</dt><dd>{formatTime(device.lastSeenAt, language(), timeZone) ?? t('No access recorded', 'アクセス記録なし')}</dd></div>
               {#if details}
                 <div><dt>{t('Current location', '割り当て地点')}</dt><dd>{details.assignment?.location.label ?? t('Unassigned', '未割り当て')}</dd></div>
                 {#if details.assignment}
-                  <div><dt>{t('Updated', '更新時刻')}</dt><dd>{formatTime(details.assignment.updatedAt, language()) ?? '—'}</dd></div>
+                  <div><dt>{t('Updated', '更新時刻')}</dt><dd>{formatTime(details.assignment.updatedAt, language(), timeZone) ?? '—'}</dd></div>
                 {/if}
               {/if}
             </dl>

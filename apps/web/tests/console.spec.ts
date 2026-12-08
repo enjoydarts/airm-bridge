@@ -8,14 +8,29 @@ const device = {
 const home = { id: 'place-a', label: 'Synthetic home', latitude: 1, longitude: 2, timezone: 'UTC' };
 const office = { id: 'place-b', label: 'Synthetic office', latitude: 3, longitude: 4, timezone: 'UTC' };
 
+test('shows each saved location update in its own configured time zone', async ({ page }) => {
+  const updatedAt = '2026-12-07T16:05:00Z';
+  await page.route('**/api/v1/locations', (route) => route.fulfill({
+    json: { locations: [{ ...home, updatedAt, timezone: 'Asia/Tokyo' }, { ...office, updatedAt }] },
+  }));
+  await page.goto('/locations');
+  const saved = page.getByRole('region', { name: 'Saved locations' });
+  const card = (label: string) => saved.locator('article').filter({ has: page.getByRole('heading', { name: label }) });
+  await expect(card(home.label)).toContainText(/Dec 8, 2026.*1:05\s+AM.*GMT\+9/u);
+  await expect(card(office.label)).toContainText(/Dec 7, 2026.*4:05\s+PM.*UTC/u);
+});
+
 test('finds a synced device location from the empty saved places list', async ({ page }) => {
   const observedAt = '2026-12-06T00:00:00.000Z';
+  const activeDevice = { ...device, lastSeenAt: observedAt };
+  const forecast = { data: { current: { timestamp: Date.parse(observedAt) / 1000 } },
+    fetchedAt: Date.parse(observedAt) / 1000 };
   const location = { label: 'Synthetic sync', latitude: 5.125, longitude: -6.25, timezone: 'Asia/Tokyo' };
   await page.route('**/api/v1/locations', (route) => route.fulfill({ json: { locations: [] } }));
-  await page.route('**/api/v1/devices', (route) => route.fulfill({ json: { devices: [device] } }));
+  await page.route('**/api/v1/devices', (route) => route.fulfill({ json: { devices: [activeDevice] } }));
   await page.route('**/api/v1/devices/test-device/preview', (route) => route.fulfill({
     json: {
-      device, preview: null, locationRevision: 1,
+      device: activeDevice, preview: { weather: forecast }, locationRevision: 1,
       assignment: {
         source: 'sync', locationId: null, location, revision: 1,
         lastServedRevision: null, updatedAt: observedAt, observedAt,
@@ -28,6 +43,9 @@ test('finds a synced device location from the empty saved places list', async ({
   await expect(saved).toContainText('You have no manually saved locations yet.');
   await saved.getByRole('link', { name: 'View device assignments' }).click();
   await expect(page).toHaveURL(/\/devices$/u);
+  const shifted = /9:00\s+AM.*GMT\+9/u;
+  const card = page.locator('article').filter({ hasText: device.label });
+  await expect(card.locator('dd', { hasText: shifted })).toHaveCount(2);
   await page.getByRole('link', { name: device.label, exact: true }).click();
 
   const status = page.getByRole('region', { name: 'Device status' });
@@ -36,6 +54,9 @@ test('finds a synced device location from the empty saved places list', async ({
   await expect(status.getByText(String(location.longitude), { exact: true })).toBeVisible();
   await expect(status.getByText(location.timezone, { exact: true })).toBeVisible();
   await expect(status.getByText('Location sync', { exact: true })).toBeVisible();
+  await expect(status.locator('dd', { hasText: shifted })).toHaveCount(3);
+  const weather = page.getByRole('region', { name: 'Weather preview' });
+  await expect(weather.getByText(shifted)).toHaveCount(2);
 });
 
 test('an expired session redirects to login without placing credentials in the URL', async ({ page }) => {

@@ -340,7 +340,7 @@
       <article class="location compact-stack">
         <h3>{location.label}</h3>
         <p><span class="numeric">{location.latitude}, {location.longitude}</span> · {location.timezone}</p>
-        {#if location.updatedAt}<p class="hint">{t('Updated', '更新時刻')} {formatTime(location.updatedAt, language()) ?? '—'}</p>{/if}
+        {#if location.updatedAt}<p class="hint">{t('Updated', '更新時刻')} {formatTime(location.updatedAt, language(), location.timezone) ?? '—'}</p>{/if}
         <div class="actions">
           <button type="button" aria-label={`${t('Edit', '編集')} ${location.label}`} disabled={locating || working} onclick={() => openEditor(location)}>{t('Edit', '編集')}</button>
           <button type="button" aria-label={`${t('Delete', '削除')} ${location.label}`} disabled={locating || working}

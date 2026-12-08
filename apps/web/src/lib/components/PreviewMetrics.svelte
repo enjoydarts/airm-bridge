@@ -88,7 +88,7 @@
 
 {#snippet timing(valid: number | null | undefined, fetched: number | null | undefined)}
   {@const applicable = formatTime(valid, language(), zone)}
-  {@const retrieved = formatTime(fetched, language())}
+  {@const retrieved = formatTime(fetched, language(), zone)}
   {#if applicable}<p class="hint">{t('Valid', '予報時刻')} <span class="numeric">{applicable}</span></p>{/if}
   {#if retrieved}<p class="hint">{t('Fetched', '取得時刻')} <span class="numeric">{retrieved}</span></p>{/if}
 {/snippet}

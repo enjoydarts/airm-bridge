@@ -2,6 +2,8 @@ import { goto } from '$app/navigation';
 import type { Language, Localized } from './i18n';
 import { managementRequestTarget } from './management-origin';
 
+export { formatTime } from './time-format';
+
 export type Device = {
   id: string;
   label: string;
@@ -161,20 +163,6 @@ export function requestMessage(error: unknown): Localized {
 export function consoleError(error: unknown): Localized {
   if (isStatus(error, 401)) void goto('/login', { replace: true });
   return requestMessage(error);
-}
-
-export function formatTime(value: string | number | null | undefined, language: Language, timeZone = 'UTC'): string | null {
-  if (value == null) return null;
-  const date = new Date(typeof value === 'number' ? value * 1000 : value);
-  if (!Number.isFinite(date.getTime())) return null;
-  try {
-    return new Intl.DateTimeFormat(language, {
-      timeZone, year: 'numeric', month: 'short', day: 'numeric',
-      hour: 'numeric', minute: '2-digit', timeZoneName: 'short',
-    }).format(date);
-  } catch {
-    return null;
-  }
 }
 
 export function formatNumber(value: unknown, language: Language): string | null {

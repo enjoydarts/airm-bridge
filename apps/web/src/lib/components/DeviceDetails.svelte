@@ -32,6 +32,7 @@
   };
 
   let details = $state.raw<DevicePreview | null>(null);
+  let timeZone = $derived(details?.assignment?.location.timezone);
   let locations = $state.raw<SavedLocation[]>([]);
   let readProblem = $state<Localized | null>(null);
   let locationsProblem = $state<Localized | null>(null);
@@ -223,7 +224,7 @@
           <p class="notice error">{t('This device has been revoked.', 'このデバイスは失効済みです。')}</p>
         {/if}
         <dl class="rows">
-          <div><dt>{t('Last seen', '最終アクセス')}</dt><dd>{formatTime(details.device.lastSeenAt, language()) ?? t('No access recorded', 'アクセス記録なし')}</dd></div>
+          <div><dt>{t('Last seen', '最終アクセス')}</dt><dd>{formatTime(details.device.lastSeenAt, language(), timeZone) ?? t('No access recorded', 'アクセス記録なし')}</dd></div>
           <div><dt>{t('Current location', '割り当て地点')}</dt><dd>{details.assignment?.location.label ?? t('Unassigned', '未割り当て')}</dd></div>
           <div><dt>{t('Location revision', '地点リビジョン')}</dt><dd class="numeric">{revision}</dd></div>
           {#if details.assignment}
@@ -243,9 +244,9 @@
               </dd>
             </div>
             <div><dt>{t('Source', '設定元')}</dt><dd>{details.assignment.source === 'sync' ? t('Location sync', '地点同期') : t('Saved location', '保存地点')}</dd></div>
-            <div><dt>{t('Location updated', '地点の更新時刻')}</dt><dd>{formatTime(details.assignment.updatedAt, language()) ?? '—'}</dd></div>
+            <div><dt>{t('Location updated', '地点の更新時刻')}</dt><dd>{formatTime(details.assignment.updatedAt, language(), timeZone) ?? '—'}</dd></div>
             {#if details.assignment.observedAt}
-              <div><dt>{t('GPS observation', 'GPS の観測時刻')}</dt><dd>{formatTime(details.assignment.observedAt, language()) ?? '—'}</dd></div>
+              <div><dt>{t('GPS observation', 'GPS の観測時刻')}</dt><dd>{formatTime(details.assignment.observedAt, language(), timeZone) ?? '—'}</dd></div>
             {/if}
           {/if}
           <div><dt>{t('Stock display', '純正画面')}</dt><dd>{t('Check on the CGS2 directly', 'CGS2 の画面で確認してください')}</dd></div>
