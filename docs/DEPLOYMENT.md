@@ -55,6 +55,6 @@ Use `production-web` and `production-device` for the API Workers, with separatel
 
 Verify server certificates with the device's stock trust store and Qt on the approved hardware. Check a valid certificate, rejection of an invalid certificate, fixture rendering, and recovery before enabling live device use. Build validation and localhost workerd tests cover the deployment package and local behavior.
 
-The production management health endpoint and the disabled device endpoint have been checked over HTTPS with curl and a standalone Qt client on the approved CGS2. Live device requests and external forecasts remain disabled. The stock application's fixture rendering and recovery during that trial remain release gates.
+The production device API has been verified over HTTPS with an authenticated, synchronized assignment. The check covered current temperature, US AQI, UV, 24 hourly forecasts, 15 daily forecasts, and a shared location revision across successful responses. Anonymous weather requests returned HTTP 401. Continuous operation on the stock application remains a separate device qualification.
 
 [Cloudflare CLI projects](https://developers.cloudflare.com/cf/projects/) · [SvelteKit on Cloudflare](https://developers.cloudflare.com/workers/framework-guides/web-apps/sveltekit/) · [Vite environment selection](https://developers.cloudflare.com/workers/vite-plugin/reference/cloudflare-environments/)
