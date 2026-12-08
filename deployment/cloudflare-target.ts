@@ -53,13 +53,21 @@ export function cloudflareTarget(mode: string | undefined, env: Environment) {
   const webService = 'airm-bridge-management-' + stage;
   const deviceName = 'airm-bridge-device-' + stage;
   const productionHost = role === 'web' ? 'airm-bridge.com' : 'api.airm-bridge.com';
-  const origin = stage === 'staging'
-    ? need(env, `AIRMBRIDGE_STAGING_${role.toUpperCase()}_ORIGIN`, workersOrigin, 'an HTTPS workers.dev origin')
-    : stage === 'production' ? 'https://' + productionHost
-    : role === 'web' ? 'https://airm-bridge.localhost' : 'https://api.airm-bridge.localhost';
-  if (stage === 'staging' && !origin.startsWith(`https://${role === 'web' ? siteName : deviceName}.`)) {
-    throw new Error('Use the workers.dev hostname that matches the selected staging Worker.');
-  }
+  const originFor = (originRole: Role) => {
+    const hostname = originRole === 'web' ? 'airm-bridge' : 'api.airm-bridge';
+    if (stage === 'production') return `https://${hostname}.com`;
+    if (stage === 'local') return `https://${hostname}.localhost`;
+    const selected = need(env, `AIRMBRIDGE_STAGING_${originRole.toUpperCase()}_ORIGIN`,
+      workersOrigin, 'an HTTPS workers.dev origin');
+    if (!selected.startsWith(`https://${originRole === 'web' ? siteName : deviceName}.`)) {
+      throw new Error('Use the workers.dev hostname that matches the selected staging Worker.');
+    }
+    return selected;
+  };
+  const origin = originFor(role);
+  const otherRole = role === 'web' ? 'device' : 'web';
+  const pairedOrigin = stage === 'staging' && env[`AIRMBRIDGE_STAGING_${otherRole.toUpperCase()}_ORIGIN`] === undefined
+    ? null : originFor(otherRole);
   const d1Id = stage === 'local' ? '00000000-0000-4000-8000-000000000001'
     : need(env, `AIRMBRIDGE_${stageKey}_D1_ID`, d1Pattern);
   const kvId = stage === 'local' ? '00000000000000000000000000000001'
@@ -88,6 +96,7 @@ export function cloudflareTarget(mode: string | undefined, env: Environment) {
     stage,
     role,
     origin,
+    pairedOrigin,
     domains,
     workersDev: stage === 'staging' && role === 'device',
     siteName,

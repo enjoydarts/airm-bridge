@@ -6,7 +6,9 @@
 | Staging | `airm-bridge-web-staging` on `workers.dev` | `airm-bridge-management-staging` | `airm-bridge-device-staging` on `workers.dev` |
 | Production | `airm-bridge.com` | `airm-bridge-management-production` | `api.airm-bridge.com` |
 
-The SvelteKit Worker forwards only allowlisted operations through its `MANAGEMENT_API` service binding. The management service and device API share data within their selected environment. Staging and production each use their own D1 database, KV namespace, rate limits, owner identity and administrator credentials. KV stores allowlisted Open-Meteo forecast fields under hashed keys. Existing v1 keys for projected forecasts expire at their original TTL. D1 holds owner, device and location state.
+The management service and device API share data within their selected environment. Staging and production each use their own D1 database, KV namespace, rate limits, owner identity and administrator credentials. KV stores allowlisted Open-Meteo forecast fields under hashed keys. Existing v1 keys for projected forecasts expire at their original TTL. D1 holds owner, device and location state.
+
+The canonical production API host is `api.airm-bridge.com`. It serves `/daily/*` for devices and forwards allowlisted `/api/v1/*` management requests to the management Worker through a service binding. The SvelteKit Worker retains its allowlisted `/api/v1/*` proxy for local use and rollback during migration.
 
 ## Local verification
 
@@ -52,6 +54,10 @@ The [independent Qt probe](DEVICE_LAB.md#standalone-staging-tls-probe) can verif
 ## Production gate
 
 Use `production-web` and `production-device` for the API Workers, with separately provisioned production resources. API custom domain attachment also requires `AIRMBRIDGE_ATTACH_DOMAINS=true`. The `CLOUDFLARE_ENV=production` site build includes the web custom domain. Obtain individual approval for external custom domain or DNS changes and production deployment. The production provider and device flags use the `PRODUCTION` suffix.
+
+For the canonical host rollout, deploy the management service first, then the API gateway, then the production site build. The gateway uses the existing `api.airm-bridge.com` custom domain. Before switching the site, verify credentialed requests from `https://airm-bridge.com`, rejected requests from other browser origins, and a successful device compatibility request. Administrators sign in again after the site switches because the session cookie belongs to the API hostname. Keep the previous site and API versions available for rollback.
+
+Check the Open-Meteo binding on each active Worker. The management Worker uses it for the outdoor forecast preview and place search. The device Worker requires it together with the live device flag for `/daily/*`.
 
 Verify server certificates with the device's stock trust store and Qt on the approved hardware. Check a valid certificate, rejection of an invalid certificate, fixture rendering, and recovery before enabling live device use. Build validation and localhost workerd tests cover the deployment package and local behavior.
 

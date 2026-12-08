@@ -1,3 +1,4 @@
+import { allowsManagementWriteOrigin } from './admin-session.ts';
 import type { Assignment, AssignmentResult, LocationInput, ManagementStore } from './storage/index.js';
 
 type Awaitable<T> = T | Promise<T>;
@@ -5,6 +6,7 @@ type Awaitable<T> = T | Promise<T>;
 export type ManagementOptions = {
   store: ManagementStore;
   sessionOwner: (request: Request) => Awaitable<string | null>;
+  trustedWebOrigin?: string;
   preview?: (location: Assignment['location']) => Awaitable<unknown>;
   searchPlaces?: (name: string) => Awaitable<readonly unknown[]>;
 };
@@ -62,6 +64,10 @@ function matchRoute(pathname: string) {
     if (match) return { name, methods: methods as readonly string[], id: match[1] ?? '' };
   }
   return null;
+}
+
+export function managementRouteMethods(pathname: string): readonly string[] | null {
+  return pathname === '/api/v1/session' ? ['POST', 'DELETE'] : matchRoute(pathname)?.methods ?? null;
 }
 
 function json(data: unknown, status = 200, headers?: HeadersInit): Response {
@@ -234,7 +240,7 @@ function searchName(url: URL): string {
   return requireText(url.searchParams.get('name'));
 }
 
-export function createManagementHandler({ store, sessionOwner, preview, searchPlaces }: ManagementOptions) {
+export function createManagementHandler({ store, sessionOwner, trustedWebOrigin, preview, searchPlaces }: ManagementOptions) {
   return async (request: Request): Promise<Response> => {
     const url = new URL(request.url);
     const route = matchRoute(url.pathname);
@@ -249,7 +255,7 @@ export function createManagementHandler({ store, sessionOwner, preview, searchPl
       if (name === 'sync') return await handleSync(request, store, id);
       const ownerId = await sessionOwner(request);
       if (!ownerId) return fail('unauthorized');
-      if (method !== 'GET' && request.headers.get('Origin') !== url.origin) return fail('forbidden_origin');
+      if (method !== 'GET' && !allowsManagementWriteOrigin(request, trustedWebOrigin)) return fail('forbidden_origin');
 
       switch (name) {
         case 'devices': {

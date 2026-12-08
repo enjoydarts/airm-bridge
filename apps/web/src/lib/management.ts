@@ -1,5 +1,6 @@
 import { goto } from '$app/navigation';
 import type { Language, Localized } from './i18n';
+import { managementRequestTarget } from './management-origin';
 
 export type Device = {
   id: string;
@@ -80,11 +81,17 @@ export class ManagementError extends Error {
 }
 
 async function request<T>(path: string, method = 'GET', body?: object): Promise<T> {
-  const res = await fetch(`/api/v1${path}`, {
+  const { url, credentials } = managementRequestTarget(
+    window.location.origin,
+    import.meta.env.VITE_MANAGEMENT_PRODUCTION_BUILD,
+    import.meta.env.VITE_MANAGEMENT_CONFIGURED_ORIGIN,
+    path,
+  );
+  const res = await fetch(url, {
     method,
     headers: body ? { 'Content-Type': 'application/json', Accept: 'application/json' } : { Accept: 'application/json' },
     body: body ? JSON.stringify(body) : undefined,
-    credentials: 'same-origin',
+    credentials,
     cache: 'no-store',
     redirect: 'error',
   });

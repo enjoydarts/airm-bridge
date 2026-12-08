@@ -58,6 +58,13 @@ export default defineConfig(({ mode, isPreview }) => {
           ADMIN_LOGIN_SHA256: bindings.secret(),
           ADMIN_SESSION_KEY_HEX: bindings.secret(),
         } : {}),
+        ...(target.pairedOrigin !== null && target.role === 'web' ? {
+          MANAGEMENT_API_ORIGIN: bindings.text(target.pairedOrigin),
+        } : {}),
+        ...(target.pairedOrigin !== null && target.role === 'device' ? {
+          MANAGEMENT_WEB_ORIGIN: bindings.text(target.pairedOrigin),
+          MANAGEMENT_API: bindings.worker({ worker: target.webService }),
+        } : {}),
         ...(target.vistinkLocation ? {
           VISTINK_LOCATION_ORIGIN: bindings.text(target.vistinkLocation.origin),
           VISTINK_LOCATION_DEVICE_ID: bindings.text(target.vistinkLocation.deviceId),

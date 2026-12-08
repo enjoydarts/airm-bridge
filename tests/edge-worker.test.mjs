@@ -71,6 +71,65 @@ test('enforces origin and deployment role before processing a request', async ()
   assert.equal((await handler(request(webOrigin, '/api/v1/devices'), web)).status, 401);
 });
 
+test('canonical management on the device hostname preserves host-only sessions and exact browser origin checks', async () => {
+  const incoming = [];
+  const canonicalWeb = { ...web, MANAGEMENT_API_ORIGIN: deviceOrigin };
+  const gateway = {
+    ...device,
+    MANAGEMENT_WEB_ORIGIN: webOrigin,
+    MANAGEMENT_API: { fetch: (incomingRequest) => {
+      incoming.push(incomingRequest.url);
+      return handler(incomingRequest, canonicalWeb);
+    } },
+  };
+  const call = (path, method, body, headers) => handler(request(deviceOrigin, path, method, body, headers), gateway);
+  const origin = { origin: webOrigin };
+  const form = { ...origin, 'content-type': 'application/json' };
+  const preflight = { ...origin, 'access-control-request-method': 'POST', 'access-control-request-headers': 'content-type' };
+  const allowed = await call('/api/v1/session', 'OPTIONS', undefined, preflight);
+  assert.equal(allowed.status, 204);
+  assert.equal(allowed.headers.get('access-control-allow-origin'), webOrigin);
+  assert.equal(allowed.headers.get('access-control-allow-credentials'), 'true');
+  assert.equal(allowed.headers.get('access-control-allow-methods'), 'POST');
+  assert.equal(allowed.headers.get('access-control-allow-headers'), 'content-type');
+  assert.match(allowed.headers.get('vary'), /origin/iu);
+  assert.equal((await call('/api/v1/session', 'OPTIONS', undefined,
+    { ...preflight, 'access-control-request-headers': 'x-unapproved' })).status, 403);
+  assert.equal((await call('/api/v1/session', 'OPTIONS', undefined,
+    { ...preflight, 'access-control-request-method': 'PUT' })).status, 403);
+  const foreign = 'https://untrusted.airm-bridge.com';
+  const rejected = await call('/api/v1/session', 'POST', { token }, { ...form, origin: foreign });
+  assert.equal(rejected.status, 403);
+  assert.equal(rejected.headers.get('access-control-allow-origin'), null);
+
+  const login = await call('/api/v1/session', 'POST', { token }, form);
+  assert.equal(login.status, 204);
+  const issued = login.headers.get('set-cookie');
+  assert.match(issued, /^__Host-airm-session=/u);
+  assert.match(issued, /; Path=\/; HttpOnly; Secure; SameSite=Strict/u);
+  assert.doesNotMatch(issued, /domain=/iu);
+  const cookie = issued.split(';', 1)[0];
+  const legacy = await handler(request(webOrigin, '/api/v1/session', 'POST', { token }, form), canonicalWeb);
+  assert.equal(legacy.status, 204);
+  const wrongHostCookie = legacy.headers.get('set-cookie').split(';', 1)[0];
+  const unauthorized = await call('/api/v1/devices', 'GET', undefined, { ...origin, cookie: wrongHostCookie });
+  assert.equal(unauthorized.status, 401);
+  assert.equal(unauthorized.headers.get('access-control-allow-origin'), webOrigin);
+  assert.equal((await handler(request(webOrigin, '/api/v1/devices', 'GET', undefined, { cookie }), canonicalWeb)).status, 401);
+  assert.equal((await call('/api/v1/devices', 'POST', { label: 'Canonical test' }, { ...form, cookie })).status, 201);
+  assert.equal((await call('/api/v1/devices', 'POST', { label: 'Rejected test' },
+    { ...form, cookie, origin: foreign })).status, 403);
+  const logout = await call('/api/v1/session', 'DELETE', undefined, { ...origin, cookie });
+  assert.equal(logout.status, 204);
+  assert.match(logout.headers.get('set-cookie'), /Max-Age=0/u);
+  assert.equal(logout.headers.get('access-control-allow-origin'), webOrigin);
+  const count = incoming.length;
+  assert.equal((await call('/api/v1/not-a-route', 'GET', undefined, origin)).status, 404);
+  assert.equal((await call('/daily/locate', 'GET', undefined, { ...origin, cookie })).status, 401);
+  assert.equal(incoming.length, count);
+  assert.ok(incoming.every((url) => url.startsWith(deviceOrigin + '/api/v1/')));
+});
+
 test('browser login and management bind one owner to independent device credentials', async () => {
   const login = await handler(request(webOrigin, '/api/v1/session', 'POST', { token }, {
     origin: webOrigin, 'content-type': 'application/json',

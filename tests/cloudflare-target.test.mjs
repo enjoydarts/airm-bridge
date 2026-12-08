@@ -50,6 +50,18 @@ test('local target is safe to evaluate without Cloudflare settings', () => {
   assert.equal(target.openMeteo, 'false');
 });
 
+test('pairs the canonical API and web origins only within the selected stage', () => {
+  assert.equal(cloudflareTarget('production-web', production).pairedOrigin, 'https://api.airm-bridge.com');
+  assert.equal(cloudflareTarget('production-device', production).pairedOrigin, 'https://airm-bridge.com');
+  assert.equal(cloudflareTarget('local-web', {}).pairedOrigin, 'https://api.airm-bridge.localhost');
+  assert.equal(cloudflareTarget('staging-web', staging).pairedOrigin, staging.AIRMBRIDGE_STAGING_DEVICE_ORIGIN);
+  assert.equal(cloudflareTarget('staging-device', staging).pairedOrigin, staging.AIRMBRIDGE_STAGING_WEB_ORIGIN);
+  assert.equal(cloudflareTarget('staging-device', { ...staging, AIRMBRIDGE_STAGING_WEB_ORIGIN: undefined }).pairedOrigin, null);
+  assert.throws(() => cloudflareTarget('staging-web', {
+    ...staging, AIRMBRIDGE_STAGING_DEVICE_ORIGIN: 'https://api.airm-bridge.com',
+  }), /ORIGIN/u);
+});
+
 test('staging uses workers.dev origins and pinned non-production resources', () => {
   const target = cloudflareTarget('staging-device', staging);
   assert.equal(target.origin, staging.AIRMBRIDGE_STAGING_DEVICE_ORIGIN);

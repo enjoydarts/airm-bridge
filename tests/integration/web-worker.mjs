@@ -71,6 +71,7 @@ test('the compiled site isolates owners, manages location and credentials, and k
       ratelimits: { ACCESS_RATE_LIMIT: { namespace_id: '1001', simple: { limit: 30, period: 60 } } },
       bindings: {
         MODE: 'web', ORIGIN: origin, ADMIN_OWNER_ID: 'test-owner',
+        MANAGEMENT_API_ORIGIN: deviceOrigin,
         ADMIN_LOGIN_SHA256: createHash('sha256').update(token).digest('hex'),
         ADMIN_SESSION_KEY_HEX: 'a'.repeat(64),
       },
@@ -91,9 +92,12 @@ test('the compiled site isolates owners, manages location and credentials, and k
     }, {
       ...apiWorker,
       name: deviceName,
+      routes: [deviceOrigin + '/*'],
+      serviceBindings: { MANAGEMENT_API: name },
       ratelimits: { ACCESS_RATE_LIMIT: { namespace_id: '1002', simple: { limit: 30, period: 60 } } },
       bindings: {
         MODE: 'device', ORIGIN: deviceOrigin, OPEN_METEO_ENABLED: 'true', DEVICE_LIVE_ENABLED: 'true',
+        MANAGEMENT_WEB_ORIGIN: origin,
       },
     }, {
       name: 'runtime-log-control',
@@ -130,11 +134,32 @@ test('the compiled site isolates owners, manages location and credentials, and k
     assert.match(sessionCookie, /; HttpOnly/u);
     const cookie = sessionCookie.split(';', 1)[0];
     protectedValues.set('session token', cookie.slice('__Host-airm-session='.length));
-    const created = await api('devices', {
-      method: 'POST', headers: { cookie, origin, 'content-type': 'application/json' },
+    const canonical = (path, init) => mf.dispatchFetch(deviceOrigin + '/api/v1/' + path, init);
+    const preflight = await canonical('devices', {
+      method: 'OPTIONS', headers: {
+        origin, 'access-control-request-method': 'POST', 'access-control-request-headers': 'content-type',
+      },
+    });
+    assert.equal(preflight.status, 204);
+    assert.equal(preflight.headers.get('access-control-allow-origin'), origin);
+    assert.equal(preflight.headers.get('access-control-allow-credentials'), 'true');
+    assert.equal((await canonical('devices', { headers: { cookie, origin } })).status, 401);
+    const apiLogin = await canonical('session', {
+      method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify({ token }),
+    });
+    assert.equal(apiLogin.status, 204);
+    const apiSession = apiLogin.headers.get('set-cookie');
+    assert.match(apiSession, /; Path=\/; HttpOnly; Secure; SameSite=Strict/u);
+    assert.doesNotMatch(apiSession, /\bdomain=/iu);
+    const apiCookie = apiSession.split(';', 1)[0];
+    protectedValues.set('canonical session token', apiCookie.slice('__Host-airm-session='.length));
+    assert.equal((await canonical('devices', { headers: { cookie: apiCookie, origin: otherOrigin } })).status, 403);
+    const created = await canonical('devices', {
+      method: 'POST', headers: { cookie: apiCookie, origin, 'content-type': 'application/json' },
       body: JSON.stringify({ label: 'Local integration fixture' }),
     });
     assert.equal(created.status, 201);
+    assert.equal(created.headers.get('access-control-allow-origin'), origin);
     const { device, token: deviceToken } = await created.json();
     protectedValues.set('device ID', device.id);
     protectedValues.set('device token', deviceToken);

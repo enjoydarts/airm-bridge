@@ -5,6 +5,7 @@ export type AdminSessionOptions = {
   loginDigest: string;
   signingKey: string;
   allowLogin: (request: Request) => Promise<boolean> | boolean;
+  trustedWebOrigin?: string;
   now?: () => number;
 };
 
@@ -29,9 +30,10 @@ function cookieResponse(value: string, maxAge: number): Response {
   });
 }
 
-function isSameOrigin(request: Request): boolean {
+export function allowsManagementWriteOrigin(request: Request, trustedWebOrigin?: string): boolean {
   const url = new URL(request.url);
-  return url.protocol === 'https:' && request.headers.get('Origin') === url.origin;
+  const origin = request.headers.get('Origin');
+  return url.protocol === 'https:' && (origin === url.origin || origin === trustedWebOrigin);
 }
 
 async function loginToken(request: Request): Promise<string | Response> {
@@ -68,7 +70,7 @@ async function loginToken(request: Request): Promise<string | Response> {
 }
 
 export function createAdminSession({
-  ownerId, loginDigest, signingKey, allowLogin, now = Date.now,
+  ownerId, loginDigest, signingKey, allowLogin, trustedWebOrigin, now = Date.now,
 }: AdminSessionOptions) {
   if (!/^[A-Za-z0-9_-]{1,128}$/u.test(ownerId)
       || !hexKey.test(loginDigest) || !hexKey.test(signingKey)) {
@@ -86,7 +88,7 @@ export function createAdminSession({
   return {
     async login(request: Request): Promise<Response> {
       if (request.method !== 'POST') return authError(405, 'method_not_allowed');
-      if (!isSameOrigin(request)) return authError(403, 'forbidden_origin');
+      if (!allowsManagementWriteOrigin(request, trustedWebOrigin)) return authError(403, 'forbidden_origin');
       if (!await allowLogin(request)) return authError(429, 'rate_limited');
       const token = await loginToken(request);
       if (token instanceof Response) return token;
@@ -119,7 +121,7 @@ export function createAdminSession({
 
     logout(request: Request): Response {
       if (request.method !== 'DELETE') return authError(405, 'method_not_allowed');
-      return isSameOrigin(request) ? cookieResponse('', 0) : authError(403, 'forbidden_origin');
+      return allowsManagementWriteOrigin(request, trustedWebOrigin) ? cookieResponse('', 0) : authError(403, 'forbidden_origin');
     },
   };
 }
