@@ -66,6 +66,8 @@ Device release gates include ABI and loader audits, the approved CGS2 runtime an
 
 The local location rollout cycle uses the durable checkpoint to poll only for newer location revisions. It saves the start before invoking the launcher and waits for confirmed stock recovery after an interrupted or unresolved start. Launch and recovery share one Linux controller lock held from before reading the checkpoint until the operation ends. The [lock wrapper](../device/scripts/release/location-rollout-lock.sh) holds file descriptor 8 on an existing private directory dedicated to the controller. Node must explicitly pass descriptor 8 in the `stdio` array to a short-lived subprocess that can keep applying a change after its controller exits. The long-running stock app must start without the descriptor. The rollout tests use simulated launch and recovery operations. Continuous operation on the CGS2 still requires wiring and device verification.
 
+The [continuous lease policy](../device/hook/continuous-lease.h) accepts ordered updates for one verified process generation and location revision. Each accepted deadline is at most 30 seconds from the device's boot clock. Expiry, revocation, and clock reversal end that lease for the generation. The caller must verify the generation and serialize updates. ARM Linux CI covers the policy with a synthetic clock.
+
 ## Prepare a source archive
 
 Use a reviewed public commit. The archive includes tracked files and the MIT license. Record the full commit ID and the archive SHA-256 with the release. Run the lifecycle tests from an extracted copy on Linux with `flock` to exercise the interruption and lock tests.

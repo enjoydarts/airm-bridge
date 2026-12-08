@@ -38,6 +38,7 @@ jobs:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           persist-credentials: false
+      - run: c++ -std=c++17 -Wall -Wextra -Werror device/hook/continuous-lease-check.cpp -o /tmp/airm-continuous-lease-check && /tmp/airm-continuous-lease-check
       - run: docker build --platform linux/arm64 -f device/build/Dockerfile -t airm-bridge-lab:ci .
       - run: docker run --rm --network none --platform linux/arm64 airm-bridge-lab:ci
       - run: >-
