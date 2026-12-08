@@ -1,11 +1,16 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { Miniflare } from 'miniflare';
 import edgeWorker from '../apps/api/edge-worker.ts';
 import { createDeviceHandler } from '../apps/api/live-device.ts';
 import { createD1Store } from '../apps/api/storage/index.ts';
-import { createLocationRollout, runLocationRollout } from '../device/scripts/release/location-rollout.ts';
+import { createLocationRollout } from '../device/scripts/release/location-rollout.ts';
+import { runLocationRolloutCycle } from '../device/scripts/release/location-rollout-cycle.ts';
+import { openLocationRolloutJournal } from '../device/scripts/release/location-rollout-journal.ts';
 import { applyD1Migrations } from './helpers/d1.mjs';
 
 const vistinkOrigin = 'https://vistink-worker-test.invalid';
@@ -101,24 +106,26 @@ test('the scheduled handler imports an independently read location and rolls out
     assert.ok(Number.isSafeInteger(parsed));
     return parsed;
   };
-  let checkpoint = createLocationRollout(first.revision);
+  const journalPath = mkdtempSync(join(realpathSync(tmpdir()), 'airm-vistink-rollout-'));
+  t.after(() => rmSync(journalPath, { recursive: true, force: true }));
+  const journal = openLocationRolloutJournal(journalPath);
   const launches = [];
-  const poll = async () => {
-    const locationRevision = await readRevision('/daily/locate');
-    const weatherRevision = await readRevision('/daily/weatherNow?city_id=current');
-    return runLocationRollout(checkpoint, { locationRevision, weatherRevision }, {
-      persist: (expected, next) => {
-        assert.equal(checkpoint, expected);
-        checkpoint = next;
-      },
-      launch: (revision) => {
-        launches.push(revision);
-        return 'applied';
-      },
-    });
-  };
+  const poll = () => runLocationRolloutCycle(journal, {
+    async read(after) {
+      const locationRevision = await readRevision('/daily/locate');
+      if (locationRevision <= after) return null;
+      const weatherRevision = await readRevision('/daily/weatherNow?city_id=current');
+      return { locationRevision, weatherRevision };
+    },
+    launch(revision) {
+      launches.push(revision);
+      return 'applied';
+    },
+    verifyStock() { assert.fail('unexpected recovery'); },
+  });
+  assert.deepEqual(await poll(), createLocationRollout(first.revision));
   await poll();
-  assert.deepEqual(launches, []);
+  assert.deepEqual(launches, [first.revision]);
 
   observation = { ...observation, longitude: 2.346, observedAt: later(2) };
   await edgeWorker.scheduled(controller, env);
@@ -129,8 +136,8 @@ test('the scheduled handler imports an independently read location and rolls out
   assert.equal(moved.assignment?.location.longitude, observation.longitude);
   await poll();
   await poll();
-  assert.deepEqual(launches, [moved.revision]);
-  assert.deepEqual(checkpoint, createLocationRollout(moved.revision));
+  assert.deepEqual(launches, [first.revision, moved.revision]);
+  assert.deepEqual(journal.load(), createLocationRollout(moved.revision));
   assert.equal(fetches.mock.callCount(), 4);
 });
 
