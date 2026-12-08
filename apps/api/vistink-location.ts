@@ -1,3 +1,4 @@
+import { vistinkFallbackLabel } from './storage/index.ts';
 import type { ManagementStore, SyncInput } from './storage/index.ts';
 
 export interface VistinkLocationEnvironment {
@@ -10,12 +11,13 @@ export interface VistinkLocationEnvironment {
 
 type ImportEnvironment = VistinkLocationEnvironment & { ADMIN_OWNER_ID?: string };
 type ImportStore = Pick<ManagementStore, 'getDevice' | 'getLocationState' | 'syncLocation'>;
-type Observation = Omit<SyncInput, 'timezone' | 'expectedRevision'>;
+type Observation = Pick<SyncInput, 'latitude' | 'longitude' | 'label' | 'observedAt'>;
 
 const idPattern = /^[A-Za-z0-9_-]{1,128}$/u;
 const readTokenPattern = /^[A-Za-z0-9_-]{43}$/u;
 const syncTokenPattern = /^[a-f0-9]{64}$/u;
 const invalidText = /[\p{Cc}\p{Cs}\uFFFD]/u;
+const deviceLabel = /^[A-Za-z0-9][A-Za-z0-9 .'-]{0,63}$/u;
 const timeoutMs = 4000;
 const maximumBytes = 4096;
 
@@ -61,7 +63,7 @@ function parseObservation(data: unknown): Observation | null {
     || typeof longitude !== 'number' || !Number.isFinite(longitude) || Math.abs(longitude) > 180
     || (label !== null && (typeof label !== 'string' || invalidText.test(label) || label.trim().length > 128))
     || typeof observedAt !== 'string' || observedAt.length > 40 || invalidText.test(observedAt)) return null;
-  return { latitude, longitude, label: label?.trim() || 'Vistink location', observedAt };
+  return { latitude, longitude, label: label?.trim() || vistinkFallbackLabel, observedAt };
 }
 
 async function readObservation(response: Response, url: URL): Promise<Observation | null> {
@@ -100,7 +102,7 @@ export async function importVistinkLocation(
   const { url, readToken, syncToken, deviceId, ownerId, timezone } = settings;
   const device = await store.getDevice(ownerId, deviceId);
   if (!device || device.revokedAt !== null || !device.syncTokenEnabled) return 'disabled';
-  const { revision: expectedRevision } = await store.getLocationState(ownerId, deviceId);
+  const { revision: expectedRevision, assignment } = await store.getLocationState(ownerId, deviceId);
 
   let observation: Observation | null;
   try {
@@ -116,5 +118,15 @@ export async function importVistinkLocation(
     return 'unavailable';
   }
   if (!observation) return 'unavailable';
-  return (await store.syncLocation(deviceId, syncToken, { ...observation, timezone, expectedRevision })).status;
+  const input: SyncInput = { ...observation, timezone, expectedRevision };
+  if (observation.label === vistinkFallbackLabel) {
+    if (assignment?.source === 'sync' && assignment.location.latitude === observation.latitude
+      && assignment.location.longitude === observation.longitude && assignment.location.timezone === timezone) {
+      input.label = assignment.location.label;
+    }
+  } else if (assignment?.source === 'sync' && assignment.location.label === vistinkFallbackLabel
+    && deviceLabel.test(observation.label) && /[A-Za-z]/u.test(observation.label)) {
+    input.repairVistinkFallback = true;
+  }
+  return (await store.syncLocation(deviceId, syncToken, input)).status;
 }

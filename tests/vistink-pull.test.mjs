@@ -200,6 +200,61 @@ test('missing, malformed, redirected and stale sources preserve the current assi
   assert.equal(fetches.mock.callCount(), 12);
 });
 
+test('a resolved Vistink label repairs the same saved observation exactly once', async (t) => {
+  const { device, deviceToken, env } = await fixture();
+  const municipalFixture = { ...currentLocation, latitude: 35.694, longitude: 139.703 };
+  let observation = { ...municipalFixture, label: null };
+  const requests = t.mock.method(globalThis, 'fetch', async (url) => {
+    assert.equal(String(url), vistinkOrigin + '/v1/location');
+    return Response.json(observation);
+  });
+  const poll = () => edgeWorker.scheduled(controller, env);
+  const state = () => store.getLocationState(ownerId, device.id);
+  await poll();
+  const initial = await state();
+  assert.equal(initial.assignment?.location.label, 'Vistink location');
+
+  observation = { ...municipalFixture, label: 'Shinjuku' };
+  await edgeWorker.scheduled(controller, { ...env, VISTINK_LOCATION_TIMEZONE: 'Asia/Tokyo' });
+  assert.deepEqual(await state(), initial);
+  observation = { ...observation, longitude: municipalFixture.longitude + 0.001 };
+  await poll();
+  assert.deepEqual(await state(), initial);
+  observation = { ...municipalFixture, label: 'Shinjuku', observedAt: new Date(Date.parse(municipalFixture.observedAt) - 1).toISOString() };
+  await poll();
+  assert.deepEqual(await state(), initial);
+
+  observation = { ...municipalFixture, label: '  Shinjuku  ' };
+  await poll();
+  const repaired = await state();
+  assert.equal(repaired.revision, initial.revision + 1);
+  assert.equal(repaired.assignment?.location.label, 'Shinjuku');
+  assert.equal(repaired.assignment?.observedAt, municipalFixture.observedAt);
+  assert.equal(repaired.assignment?.location.latitude, municipalFixture.latitude);
+  assert.equal(repaired.assignment?.location.longitude, municipalFixture.longitude);
+  await poll();
+  assert.deepEqual(await state(), repaired);
+
+  observation = { ...municipalFixture, label: 'Another real label' };
+  await poll();
+  assert.deepEqual(await state(), repaired);
+  observation = { ...municipalFixture, label: ' ', observedAt: new Date(Date.parse(municipalFixture.observedAt) + 1).toISOString() };
+  await poll();
+  const refreshed = await state();
+  assert.equal(refreshed.revision, repaired.revision);
+  assert.equal(refreshed.assignment?.location.label, 'Shinjuku');
+  assert.equal(refreshed.assignment?.observedAt, observation.observedAt);
+
+  const handleDevice = createDeviceHandler({ store, provider: {} });
+  const response = await handleDevice(new Request('https://device.fixture.invalid/daily/locate', {
+    headers: { Authorization: 'Bearer ' + deviceToken },
+  }));
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).data.name_en, 'Shinjuku');
+  assert.equal(response.headers.get('X-AirM-Location-Revision'), String(repaired.revision));
+  assert.equal(requests.mock.callCount(), 8);
+});
+
 test('a manual assignment during the read wins that poll and there is no conflict retry', async (t) => {
   const { device, env } = await fixture();
   const manual = await store.createLocation(ownerId, { label: 'Manual location', latitude: 1, longitude: 2, timezone: 'UTC' });

@@ -94,7 +94,10 @@ export type AssignmentResult =
 export type SyncInput = Pick<LocationInput, 'label' | 'latitude' | 'longitude' | 'timezone'> & {
   observedAt: string;
   expectedRevision: number;
+  repairVistinkFallback?: true;
 };
+
+export const vistinkFallbackLabel = 'Vistink location';
 
 export type SyncResult = Exclude<AssignmentResult, { status: 'not_found' }>
   | { status: 'unauthorized' | 'invalid_observed_at' };
@@ -474,14 +477,22 @@ export function createD1Store(db: D1Database, { now = () => new Date() } = {}) {
         WHERE d.revoked_at IS NULL AND ${deviceWhere}
           AND COALESCE(a.revision, d.location_revision_floor) = ?
           AND (d.location_observation_cutoff IS NULL OR d.location_observation_cutoff < ?)
-          AND (a.last_observed_at IS NULL OR a.last_observed_at < ?)
+          AND (
+            a.last_observed_at IS NULL OR a.last_observed_at < ?
+            OR (
+              ? = 1 AND a.location_id IS NULL AND a.last_observed_at = ? AND a.sync_label = ?
+              AND (a.sync_latitude, a.sync_longitude, a.sync_timezone) IS (?, ?, ?)
+            )
+          )
           AND (a.sync_label, a.sync_latitude, a.sync_longitude, a.sync_timezone) IS NOT (?, ?, ?, ?)
         ON CONFLICT (device_id) DO UPDATE SET location_id = NULL,
           revision = excluded.revision, updated_at = excluded.updated_at, sync_label = excluded.sync_label,
           sync_latitude = excluded.sync_latitude, sync_longitude = excluded.sync_longitude,
           sync_timezone = excluded.sync_timezone, last_observed_at = excluded.last_observed_at
         RETURNING revision`, at.toISOString(), ...values, observedAt,
-      deviceId, hash, input.expectedRevision, observedAt, observedAt, ...values),
+      deviceId, hash, input.expectedRevision, observedAt, observedAt,
+      input.repairVistinkFallback === true ? 1 : 0, observedAt, vistinkFallbackLabel,
+      input.latitude, input.longitude, input.timezone, ...values),
       statement(`INSERT INTO audit_events (owner_id, device_id, action, created_at)
         SELECT d.owner_id, d.id, 'location_synced', ? FROM devices AS d
         WHERE changes() = 1 AND d.revoked_at IS NULL AND ${deviceWhere}`, at.toISOString(), deviceId, hash),
